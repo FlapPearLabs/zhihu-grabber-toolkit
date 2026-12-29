@@ -55,8 +55,10 @@ export function sha256File(file) {
  * NOTE: forceQuestionId (clarification resolution) is intentionally NOT part of the identity —
  * resolving a clarification continues the same run.
  */
-export function runIdentityHash({ topic, mode, percent, runtime }) {
-  return sha256(JSON.stringify({ topic, mode, percent, runtime }));
+export function runIdentityHash({ topic, mode, percent, runtime, questionIds }) {
+  // Explicit questions are part of the initial request, not clarification.
+  // JSON omits undefined, preserving every historical automatic run ID.
+  return sha256(JSON.stringify({ topic, mode, percent, runtime, questionIds }));
 }
 
 /**
@@ -92,7 +94,7 @@ function canonicalizeForHash(value) {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalizeForHash(value[k])}`).join(',')}}`;
 }
 
-export function makeState({ workDir, topic, mode, percent, runtime, forceQuestionId, occurrenceId, config }) {
+export function makeState({ workDir, topic, mode, percent, runtime, questionIds, forceQuestionId, occurrenceId, config }) {
   return {
     schemaVersion: STATE_SCHEMA_VERSION,
     // `runtime` is the run-identity runtime key computed by the caller
@@ -101,7 +103,8 @@ export function makeState({ workDir, topic, mode, percent, runtime, forceQuestio
     // operator-supplied base URL. It is recorded verbatim and hashed here, so a
     // caller cannot write a checkpoint under one identity and resume under
     // another. The digest keeps the endpoint URL (host/path) out of state.
-    runId: runIdentityHash({ topic, mode, percent, runtime }),
+    runId: runIdentityHash({ topic, mode, percent, runtime, questionIds }),
+    ...(questionIds ? { questionIds } : {}),
     // P1-R02 (#90): occurrence identity — a single execution of a (request, config)
     // binding. Distinct from the stable runId (normalized request + config). A
     // restart, or any non-resumable prior state, starts a NEW occurrence; an

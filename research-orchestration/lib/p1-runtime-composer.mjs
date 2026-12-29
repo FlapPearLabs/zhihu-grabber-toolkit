@@ -957,6 +957,7 @@ export async function composeP1Research({
   topic,
   workDir,
   plan: injectedPlan = null,
+  questionIds,
   runtime = null,
   seam = null,
   captureAdapter = null,
@@ -1070,7 +1071,7 @@ export async function composeP1Research({
   } catch (error) {
     return fail(CFC_RUNTIME_NOT_SUPPORTED, error?.message ?? String(error));
   }
-  const runId = runIdentityHash({ topic: normalizedTopic, mode, percent: null, runtime: runtimeKey });
+  const runId = runIdentityHash({ topic: normalizedTopic, mode, percent: null, runtime: runtimeKey, questionIds });
 
   // 1. State bootstrap / resume classification (checkpoint identity validated —
   //    FILE EXISTS != VALID CACHE). restart discards any prior checkpoint and
@@ -1101,7 +1102,7 @@ export async function composeP1Research({
   }
   if (existing) {
     if (existing.runId !== runId) {
-      return fail(CFC_RUN_IDENTITY_CONFLICT, 'existing state belongs to a different run identity (topic/mode/runtime)');
+      return fail(CFC_RUN_IDENTITY_CONFLICT, 'existing state belongs to a different run identity (topic/mode/runtime/question list)');
     }
     if (existing.stage === STAGE_COMPLETE) {
       // P1-R06 (#94): historical COMPLETE != currently reusable COMPLETE.
@@ -1215,7 +1216,7 @@ export async function composeP1Research({
     archivePriorOccurrenceDerivedState(workDir, occurrenceId);
   }
 
-  const state = makeState({ workDir, topic: normalizedTopic, mode, percent: null, runtime: runtimeKey, occurrenceId, config });
+  const state = makeState({ workDir, topic: normalizedTopic, mode, percent: null, runtime: runtimeKey, questionIds, occurrenceId, config });
   state.stage = STAGE_SEARCH;
   // P1-R06 repair (independent-review P1-2): a resuming occurrence must NOT
   // replace the durable checkpoint before the re-entry proof has decided what

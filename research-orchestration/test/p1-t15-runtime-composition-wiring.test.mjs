@@ -371,6 +371,53 @@ test('CE7d: the P1 entrypoint validates --model / --base-url before any work (us
 // behavioral counterexamples (offline; composer + runtime adapter via dynamic import)
 // ---------------------------------------------------------------------------
 
+test('explicit question list selects only the requested IDs without a planner or search, and binds resume', async t => {
+  const { composeP1Research } = await import('../lib/p1-runtime-composer.mjs');
+  const { explicitQuestions } = await import('../lib/explicit-questions.mjs');
+  const workDir = tmpWork('p1-questions-');
+  t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
+  const topic = 'AI 编程工具会取代程序员吗';
+  const longId = '9876543210987654321';
+  const common = {
+    workDir, topic, runtime: pinnedMockRuntime(), runner: groupRunnerFor(),
+    embeddingProvider: testEmbeddingProvider(),
+    captureAdapter: captureAdapterFor({
+      100: answersJsonFor('100', GROUP_100_TEXTS),
+      [longId]: answersJsonFor(longId, GROUP_200_TEXTS),
+    }),
+  };
+  const run = ids => composeP1Research({ ...common, ...explicitQuestions(topic, ids) });
+  const original = await run(`100,${longId}`);
+  assert.equal(original.ok, true, original.details);
+  const selected = JSON.parse(fs.readFileSync(path.join(workDir, 'source-group-selection-decision.json'), 'utf8'));
+  assert.deepEqual(selected.selectedGroups.map(g => g.questionId).sort(), ['100', longId]);
+  const pool = JSON.parse(fs.readFileSync(path.join(workDir, 'retrieval-rounds/accumulated-pool.json'), 'utf8'));
+  assert.deepEqual(pool.channels.map(c => c.channel.providerId), ['operator-question-list']);
+  assert.equal((await run(`100,${longId}`)).reused, true);
+  assert.equal((await run(`${longId},100`)).code, 'run_identity_conflict');
+  assert.equal((await run('100,200')).code, 'run_identity_conflict');
+  assert.equal((await composeP1Research(common)).code, 'run_identity_conflict');
+  assert.equal((await run(`100,${longId}`)).reused, true);
+});
+
+test('explicit question CLI rejects malformed, duplicate or ambiguous scopes before creating any files', t => {
+  const workDir = tmpWork('p1-questions-input-');
+  t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
+  for (const args of [
+    [''], ['0'], ['1,1'], ['1,abc'], ['1,'], ['../123'], ['123456789012345678901'],
+    ['1', '--questions', '2'], ['1', '--search-source', 'web'], ['1', '--max-group-answers', '10'],
+    [Array.from({ length: 33 }, (_, i) => i + 1).join(',')],
+  ]) {
+    const r = spawnSync(process.execPath, [path.join(RO_ROOT, 'bin/research-p1.mjs'),
+      '主题', '--json', '--work', workDir, '--questions', ...args], { encoding: 'utf8', timeout: 15000 });
+    assert.equal(r.status, 2, r.stderr);
+    const result = JSON.parse(r.stdout);
+    assert.equal(result.error.type, 'invalid_input');
+    assert.doesNotMatch(result.error.message, /unknown option/);
+  }
+  assert.deepEqual(fs.readdirSync(workDir), []);
+});
+
 test('CE5+CE3b: canonical P1 composition drives the owner chain end-to-end offline and binds the final coverage', async () => {
   const { composeP1Research } = await import('../lib/p1-runtime-composer.mjs');
 

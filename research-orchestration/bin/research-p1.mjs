@@ -51,6 +51,7 @@
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { composeP1Research } from '../lib/p1-runtime-composer.mjs';
+import { explicitQuestions } from '../lib/explicit-questions.mjs';
 import { P1_PIPELINE_IDENTITY } from '../lib/coverage-final-integration.mjs';
 import { writeReport, summarizeReport, REPORT_FILENAME } from '../lib/report.mjs';
 import { parseModelSpec, validateBaseUrl } from '../lib/model-runtime.mjs';
@@ -62,6 +63,8 @@ const HELP = `research-p1 — P1 cross-question deep research composition entryp
 
 选项:
   --work <dir>        运行工作目录（默认 ./work/research-p1）
+  --questions <ids>   按指定问题研究，逗号分隔 1–32 个 ID；跳过自动规划和搜索
+                      仍需登录抓取并调用模型；更换清单请使用新目录
   --json              在 stdout 输出单一机器可读 JSON 结果
   --restart           丢弃既有 checkpoint 重新开始
   --clarification <file>  从绑定同一 occurrence 的 JSON 用户回应恢复；不能与 --restart 同用
@@ -93,12 +96,22 @@ DeepSeek 仍可用 DEEPSEEK_API_KEY / .deepseek_api_key；其他内置 provider 
 const LEGACY_RUNTIME = 'deepseek-api-tool-less';
 
 function parseArgs(argv) {
-  const opts = { workDir: path.join(process.cwd(), 'work', 'research-p1'), json: false, restart: false, runtime: LEGACY_RUNTIME };
+  const opts = { workDir: path.join(process.cwd(), 'work', 'research-p1'), json: argv.includes('--json'), restart: false, runtime: LEGACY_RUNTIME };
   const positional = [];
+  const autoOnly = ['--check-model', '--search-source', '--max-group-answers', '--clarification'];
+  if (argv.includes('--questions') && autoOnly.some(flag => argv.includes(flag))) {
+    opts.usageError = '--questions 不能与模型探测、检索来源、回答数过滤或澄清参数同时使用';
+    return opts;
+  }
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '-h' || a === '--help') { opts.help = true; continue; }
     if (a === '--json') { opts.json = true; continue; }
+    if (a === '--questions') {
+      if (opts.questions !== undefined) { opts.usageError = '--questions 只能指定一次'; break; }
+      opts.questions = argv[++i] ?? '';
+      continue;
+    }
     if (a === '--restart') { opts.restart = true; continue; }
     if (a === '--clarification') { opts.clarificationFile = argv[++i];
       if (!opts.clarificationFile || opts.clarificationFile.startsWith('--')) opts.usageError = 'missing clarification response file';
@@ -131,6 +144,14 @@ async function main() {
     process.exit(0);
   }
   if (opts.usageError) usageError(opts.usageError, opts.json);
+  let scope;
+  if (opts.questions !== undefined) {
+    try { scope = explicitQuestions(opts.topic, opts.questions); }
+    catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      usageError(error.message, opts.json);
+    }
+  }
   if (!opts.topic) usageError('missing research topic', opts.json);
   if (opts.clarificationFile && opts.restart) usageError('clarification recovery cannot restart the occurrence', opts.json);
   let clarificationResponse = null;
@@ -153,6 +174,7 @@ async function main() {
 
   const usage = [];
   const out = await composeP1Research({
+    ...scope,
     topic: opts.topic,
     workDir: opts.workDir,
     restart: opts.restart,
