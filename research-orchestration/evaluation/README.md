@@ -1,4 +1,174 @@
-# #107 Research Evaluation Harness MVP
+# 评估
+
+这里有两套评估工具：
+
+- **真实运行评估**（P3）：给一次已完成的 P1 运行打分，用来建立基线、比较分析层改造前后的效果；
+- **#107 合成基准**：见下文第二部分。
+
+## 一、真实运行评估
+
+两个脚本都只读取运行已经写出的文件。它们不重新运行、不重新搜索、不调用模型，所以不会改变运行结果。
+
+### 自动指标
+
+```bash
+node research-orchestration/evaluation/score-run.mjs <运行目录>
+```
+
+结果写到 `<运行目录>/evaluation/metrics.json`，包括：
+
+- **引用覆盖率**：结论里实际引用的回答数，除以分析过的回答数；
+- **观点数和多来源观点**：观点按主流、少数、反对分别计数；多来源观点指至少引用 2 个不同回答的观点；
+- **议题数**：包括有分歧的议题、跨问题的议题；
+- **模型调用次数和 token 用量**：按 planner、analyze、synthesize 分别统计。没有记录用量时显示「未记录」，不当成 0；
+- **运行耗时**。
+
+### 人工评分
+
+1. 生成评分表：
+
+   ```bash
+   node research-orchestration/evaluation/score-run.mjs <运行目录> --gold research-orchestration/evaluation/goldset/<话题>.json
+   ```
+
+   评分表写到 `evaluation/scoring-sheet.json`（填写用）和 `scoring-sheet.md`（阅读用），共三部分：
+
+   - **黄金观点**：逐条判断报告是否覆盖，填 `full`、`partial` 或 `none`。表里附了字面相似的系统观点作参考；
+   - **引用抽查**：按运行 ID 确定性抽取 10 条观点，附上引用回答的摘录和链接，判断回答是否支持这条观点，填 `supported`、`partial` 或 `unsupported`；
+   - **整体评分**：覆盖、准确、平衡、可用四项，每项 1–5 分。
+
+   已有评分表时不会覆盖，除非加 `--force`。
+
+2. 填完后计分：
+
+   ```bash
+   node research-orchestration/evaluation/score-run.mjs <运行目录> --sheet <运行目录>/evaluation/scoring-sheet.json
+   ```
+
+   结果写到 `evaluation/human-scores.json`，包括三项：
+
+   - **黄金观点召回**：按权重计算，full 记 1 分，partial 记 0.5 分；
+   - **引用忠实度**；
+   - **整体评分均值**。
+
+   评分表必须属于这次运行，填写不完整或超出取值范围都会被拒绝。
+
+### 黄金集
+
+`goldset/` 下每个话题一个文件。每条观点包含：
+
+- 一句话陈述；
+- 立场：`supports`、`opposes` 或 `conditional`，相对题目的命题而言；
+- 权重：1–3。
+
+观点要独立于系统输出来写，否则评分会变成循环论证。`status` 写 `draft` 表示还没审阅。
+
+可选字段 `expectedSources` 列出你认为必须覆盖的知乎问题 ID，供检索台账做归因。
+
+### 检索台账（#142）
+
+```bash
+node research-orchestration/evaluation/retrieval-ledger.mjs <运行目录> [--gold <黄金集>]
+```
+
+结果写到 `evaluation/retrieval-ledger.json`。未完成的运行也能用，只要检索已经结束。台账包括：
+
+- **每个候选问题**：被哪些查询和检索源返回、排第几、融合后排第几、选择器的决定、抓取结果、分析和引用数量；
+- **终态**：
+  - 被引用；
+  - 已分析未引用；
+  - 抓取失败；
+  - 已选未分析；
+  - 待人工选择；
+  - 未选中；
+  - 不合格；
+  - 未知；
+- **每个检索通道**：返回了多少问题、多少是独有的、多少被选中，以及有多少条目没有进入候选池（文章、外链等）；
+- **预期来源的归因**：
+
+  | 归因 | 含义 |
+  |---|---|
+  | `PROVIDER_RECALL_MISS` | 所有成功的检索通道都没返回它 |
+  | `SELECTION_MISS` | 返回了但没被选中 |
+  | `CAPTURE_FAILURE` | 选中了但抓取失败 |
+  | `ANALYZED_NOT_CITED` | 分析了但没被引用 |
+  | `FOUND` | 被引用了 |
+  | `UNKNOWN` | 证据不足，不猜测 |
+
+### 重放分析（比较分析模式）
+
+```bash
+node research-orchestration/evaluation/replay-analysis.mjs <基线运行目录> --out <新目录> [--analysis single|chunked] [--model <p/id>] [--base-url <url>]
+```
+
+前面的脚本只读文件；这个脚本会真的重新运行分析，所以要用模型和本机的 embedding。它把基线运行记录下的输入喂给完整的 P1 流程：
+
+- 研究计划：用基线的 `research-plan.json`，不再调用规划；
+- 检索：每次「检索源 × 查询」都从基线的 `accumulated-pool.json` 回答，排名、回答数、完整性按原样；检索结果标题不重放（只有真实检索客户端返回的标题才被信任）；
+- 抓取：逐字节复制基线的 `answers.json`、`answers.md`、`.progress.json`，`handoff.json` 重新生成；
+- 选择：同样的 `--max-group-answers`；需要人工选择时，用基线当时选的问题回答。
+
+抓取之后的环节都真实运行：校验、embedding、语料、观点抽取、综合和报告。同一个基线分别用 `single` 和 `chunked` 重放一次，就是在相同输入上比较分析层。分析之后才失败的运行（例如综合输出不合格）也能重放。
+
+重放会自查，结果写在新目录的 `replay-info.json`：
+
+- 选中的问题必须与基线相同；
+- 入选的回答集合必须与基线相同（基线没走到语料阶段时记为无可比）；
+- 不能出现录制里没有的检索。
+
+任何一项不满足，退出码为 1，`fidelity.ok` 为 false。唯一的已知偏差也记录在里面：如果抓取到的问题标题为空，基线当时用检索结果标题做 embedding，重放会把同一个标题（去掉「 - 知乎」）写进复制的 `answers.json`，并在 `titleFilledFromSearch` 里列出。
+
+`fidelity.ok` 只说明上述输入检查通过，不表示分析成功。还要检查 `outcome.ok`、报告与最终覆盖状态。运行时有计量记录时，`replay-info.json` 的 `usage` 会列出每次尝试，包括失败与重试。`failure` 为 `truncated` 表示模型回复截断；`null` 表示该次传输及解析成功，后续仍可能因引用或划分不合格被拒绝。用量和费用字段的 `null` 表示未知，不是零。成功运行的 `research-result.json` 也包含同一组记录，不可重复加总。
+
+`chunked` 默认每批最多 40 条回答，每批输出最多 24 条观点。大组分层归并，每次至多 48 条观点，每一层都要求输入观点恰好出现一次，引用由程序按来源合并。最多进行 8 轮缩减，再进行全组归并。超出预算、无法缩减到可归并规模或缺失观点时停止，不截掉尾部、不切换到 `single`。实际调用数取决于观点数和重问次数；分批不保证省钱。新版分批配置不复用旧版分批断点，重放请用新目录。
+
+### 断点续跑
+
+分批重放自动在输出目录的 `.chunked-checkpoints/` 保存已通过验证的批次和归并窗口。进程退出后，保留原基线、上次输出目录和相同模型配置，使用**新的空输出目录**：
+
+```bash
+node research-orchestration/evaluation/replay-analysis.mjs work/base --analysis chunked --resume-from work/chunked --out work/chunked-next --model commandcode/deepseek/deepseek-v4.1-flash --json
+```
+
+本地输入校验、投影和向量计算会重做。程序按顺序复核模型与端点、计划、基线文件、来源顺序、提示和窗口输入，重新校验引用与完整划分。复用通过的断点也会写入新目录；下次从最新有效的目录继续。失败或还没提交的窗口、最终跨题综合不会复用。旧版本没有生成断点的运行不能从 `replay-info.json` 的计量信息还原观点。
+
+如果 `usage` 中 `analyze_batch` 的失败类别是 `truncated`，可在续跑命令上加 `--batch-max-tokens 32768`。它只调整新发出的提取请求的输出上限（默认 16384，最高 32768，还受模型自身限制），不改变输入、归并或已通过的断点，可能增加费用。它不是整轮调用次数上限。
+
+如输出仍截断，可显式加 `--split-truncated`。它将上次被截断而未完成的提取批次一分为二，再按原顺序处理；后续若提取仍截断，也会二分到单条回答为止，不切割正文。拆分决定会保存，再次续跑时会沿用已记录的边界。拆分可能增加调用数；连接错误、限流、归并失败不会触发拆分，单条回答仍截断时停止。
+
+用 `--max-requests 20` 限制**本次进程**最多发起 20 次模型请求，含传输重试、格式重问、拆分、归并和跨题综合。已复用窗口不计入。跨进程有总额度时，请自行扣除历史消耗，只传剩余额度；不指定此选项时没有整轮上限。用完以后如仍需请求，程序在发出前以 `request_budget_exhausted` 停止，退出码为 1，保留断点。`replay-info.json` 的 `requestBudget` 记录上限、实际使用和是否因此停止；本地阻止的请求不会计为传输失败或产生虚假用量。最后一次恰好完成不算异常。
+
+若 8 轮缩减均有进展但仍超过 48 条，续跑可显式加 `--final-merge-limit 64`（可选 48–64）。只允许在第 8 轮之后对剩余观点做一次完整的全组归并，前面每个窗口仍最多 48 条。超过所选上限、没有进展、遗漏或重复观点都不能当成有效结果；保留该参数才能再次回放较大的最终窗口。
+
+`replay-info.json` 中 `checkpoints.available` 是旧目录中可读取的记录数，`reused` 是已验证复用数，`saved` 包含复用及本次新完成的记录。`usage` 只统计本次实际尝试，跨进程总费用需合并各次记录。若断点损坏或身份不符，程序会拒绝继续，不会默默切换成全量付费重算。断点含观点和引用编号，按私有研究材料保管；摘要校验用于发现意外损坏，不要从不可信目录加载断点。
+
+### 对照同一基线的两种分析
+
+从仓库根目录运行。前两步会调用真实分析模型，需先确认语料外发范围和费用；两个输出目录必须独立且为空。后续评分、台账和比较均离线。
+
+重放沿用基线检索来源，不会重新请求知乎。分析模型选择与跨题 CLI 相同，例如 `--model commandcode/deepseek/deepseek-v4.1-flash` 只使用本机 `CMD_API_KEY`。其他内置文本模型和自定义兼容端点见[模型说明](../../README.md#模型报告与实验)。可先用 `research-p1.mjs --check-model` 加同样的模型参数单独检查连通性；探测不等于完成研究或验证结论。
+
+```bash
+node research-orchestration/evaluation/replay-analysis.mjs work/base --out work/single --analysis single
+node research-orchestration/evaluation/replay-analysis.mjs work/base --out work/chunked --analysis chunked
+node research-orchestration/evaluation/compare-replays.mjs work/single work/chunked
+```
+
+比较命令检查两次重放的基线、研究计划、运行身份、已选来源集合、每组回答内容及完整产物。基线没有可比语料、重放不忠实或文件失效时返回非零。相同主题不一定是同一份报告；评分表绑定具体分析结果，旧表不能跨模式或跨结果复用。
+
+对两个目录分别执行 `score-run.mjs --gold`、人工填写后执行 `--sheet`，再重新比较。只有使用同一已审阅黄金集且人工评分匹配本次分析时，才列出 `quality`。`null` 代表缺少证据，不是零分。用量不完整时不计算完整 token 数或推断费用。
+
+目前四份黄金集均为草稿，未指定必覆盖来源。默认保留 `single`，定向补检暂不启用。先按主题比较关键观点召回、引用忠实度、不同立场、调用数及耗时；不要仅凭引用率或合成演练改变默认策略。
+
+只想验证本机环境，可在仓库根目录运行 `node scripts/check-local-replays.mjs`。需要已安装锁定依赖和本地向量模型。它为每个主题用合成回答和模型替身各重放两种模式，调用真实的本地向量模型、评分和对照工具；不登录知乎或调用付费模型，不产生质量结论。
+
+### 证据放哪
+
+运行目录放在 `work/` 下（已 gitignore），评估结果也写在运行目录里。评分表可能含来源摘录，请按原语料的隐私级别保管，不提交到仓库。
+
+---
+
+## 二、#107 合成基准（Research Evaluation Harness MVP）
 
 只有四个主度量：重要方面发现、反方观点保存、关键证据目标发现、增量成本。
 benchmark 为 `p2-f01-authored-curated-v1`，evaluator 为
