@@ -30,6 +30,7 @@ Thumbs.db
 .browser-profile/
 playwright/.auth/
 *.storageState.json
+/research-orchestration/models-bge-base-zh-v1.5/
 
 # ===== WorkBuddy 本地运行状态（非项目权威资产）=====
 .workbuddy/

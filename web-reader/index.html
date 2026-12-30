@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>研究报告阅读器 · 知乎深研</title>
+<style>
+  :root { color-scheme:light dark; --paper:#fafaf8; --ink:#1d2835; --quiet:#556273; --rule:#d7dce1; --link:#164faf; --wash:#e7effe; --action:#134cab; --on:#fff }
+  @media(prefers-color-scheme:dark) {
+    :root { --paper:#15181d; --ink:#eef3fa; --quiet:#afbbce; --rule:#3b424e; --link:#97bcff; --wash:#243652; --action:#a5c5ff; --on:#102951 }
+  }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--paper); color:var(--ink); font:17px/1.8 system-ui,"Microsoft YaHei",sans-serif; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; scrollbar-color:var(--quiet) var(--paper) }
+  ::selection { color:var(--on); background:var(--action) }
+  header,main { width:min(760px, 89%); margin:auto }
+  header,nav { display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:16px 0; border-bottom:1px solid var(--rule) }
+  header { justify-content:space-between; font-weight:650 }
+  main { padding-bottom:max(90px,env(safe-area-inset-bottom)) }
+  h1,h2,h3 { font-family:"Songti SC",STSong,SimSun,serif; line-height:1.36; text-wrap:pretty; margin:2em 0 .75em }
+  h1 { font-size:clamp(36px,5vw,50px); margin:1.3em 0 .55em; letter-spacing:-.025em }
+  h2 { font-size:28px } h3 { font-size:22px }
+  p { margin:.55em 0 } a { color:var(--link); text-underline-offset:.2em }
+  a,button,label { min-height:44px; display:inline-flex; align-items:center; justify-content:center; vertical-align:middle }
+  a:hover,button:hover { text-decoration:underline }
+  :is(button,a,input):focus-visible { outline:3px solid var(--link); outline-offset:3px }
+  button { background:var(--action); color:var(--on); padding:0 18px; border:0; border-radius:9px; font:600 16px system-ui; cursor:pointer }
+  button:active { opacity:.8 } button:disabled { opacity:.55 }
+  #intro { padding-top:12vh } #intro p { max-width:31em }
+  #intro button { margin:24px 0 8px; padding:0 26px; min-height:50px }
+  #intro svg { width:86px; height:96px; color:var(--link) }
+  #intro h1 { margin-top:20px }
+  .muted,aside,dt,#notice { color:var(--quiet); font-size:15px }
+  #notice:not(:empty) { margin-top:28px; font-weight:600 }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:6px 24px; margin-bottom:28px }
+  dd { margin:0 } dt { align-self:center }
+  nav { font-size:16px; gap:8px 16px; border-top:1px solid var(--rule) }
+  label { cursor:pointer; gap:6px } input { width:20px; height:20px; accent-color:var(--link) }
+  strong { display:block; margin:24px 0 6px }
+  .cite { font-size:15px; min-width:44px; margin-right:8px; text-decoration:none; font-weight:650 }
+  .source { padding:12px 0; border-top:1px solid var(--rule); scroll-margin:28px }
+  .source:target,.cite:hover { background:var(--wash) }
+  .source a { margin-left:8px }
+  [hidden] { display:none!important }
+  @media(max-width:540px) { #intro {padding-top:8vh} dl {gap:8px 14px} h1 {margin-top:1em} }
+</style>
+</head>
+<body>
+<header><span>知乎深研 · 阅读器</span><button hidden id="replace">更换报告</button></header>
+<main>
+  <input id="file" type="file" accept=".md,text/markdown" hidden>
+  <p id="notice" role="status"></p>
+  <div id="intro">
+    <svg viewBox="0 0 86 96" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round">
+      <path d="M5 9h51l17 17v61H5zM56 9v18h17M17 30h24M17 43h42M17 56h22M17 69h12"/>
+      <circle cx="60" cy="66" r="15" fill="var(--paper)"/><path d="m71 77 12 13m-29-24 4 4 8-9"/>
+    </svg>
+    <h1>阅读研究报告</h1>
+    <p>选择研究目录中的 <b>report.md</b>，按议题查看不同观点，点击引用编号核对来源。</p>
+    <button id="open">打开本地报告</button>
+    <p class="muted">文件只在本页读取，不上传。点击「原文」才会访问知乎。</p>
+  </div>
+  <article id="report" hidden></article>
+</main>
+<script>
+  const get = id => document.getElementById(id);
+  const file = get('file'), report = get('report'), notice = get('notice');
+  const clean = s => s.replace(/\\([\\`*_[\]{}()#+.!|>~-])/g, '$1');
+  const stops = new Map([
+    ['zero_new_candidates','没有新增候选问题'], ['max_rounds_reached','已达检索轮数上限'],
+    ['query_budget_exhausted','已用完检索次数'], ['marginal_gain_below_threshold','新增内容不足'],
+    ['all_providers_failed_this_round','本轮检索通道均失败'],
+  ]);
+  function node(tag, text = '', cls = '') {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    el.className = cls;
+    return el;
+  }
+  function jump(text, id, cls) {
+    const link = node('a', text, cls);
+    link.href = '#' + id;
+    return link;
+  }
+  // Interpret only structure emitted by report.mjs. Raw HTML and links from
+  // original statements remain inert, even when a user opens an edited file.
+  function claim(text) {
+    const line = node('p');
+    let cursor = 0;
+    for (const m of text.matchAll(/\[\[(\d+)\]\]\(https:\/\/www\.zhihu\.com\/question\/\d+\/answer\/\d+\)/g)) {
+      line.append(clean(text.slice(cursor, m.index)), jump(`[${m[1]}]`, 'ref-'+m[1], 'cite'));
+      cursor = m.index + m[0].length;
+    }
+    line.append(clean(text.slice(cursor)));
+    return line;
+  }
+  function source(text) {
+    const m = text.match(/^(\d+)\. (.*?)(?: · \[原文\]\(https:\/\/www\.zhihu\.com\/question\/(\d+)\/answer\/(\d+)\))?$/);
+    if (!m) return node('p', clean(text));
+    const p = node('p', `[${m[1]}] ${clean(m[2])}`, 'source');
+    p.id = 'ref-'+m[1];
+    p.tabIndex = -1;
+    if (m[3]) {
+      const link = node('a', '原文');
+      link.href = `https://www.zhihu.com/question/${m[3]}/answer/${m[4]}`;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      p.append(link);
+    }
+    return p;
+  }
+  function render(text) {
+    const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+    if (!lines[0]?.startsWith('# 研究报告：') || !lines.includes('## 议题') || !lines.includes('## 来源')) return false;
+    const title = node('h1', clean(lines[0].slice(7)));
+    title.id = 'topic';
+    title.tabIndex = -1;
+    const nav = node('nav'), filter = node('input'), label = node('label');
+    filter.type = 'checkbox';
+    label.append(filter, '只看分歧');
+    const dl = node('dl');
+    const empty = node('p', '这份报告没有标记为「存在分歧」的议题。取消勾选即可查看全部。', 'muted');
+    empty.hidden = true;
+    report.replaceChildren(title, dl, nav);
+    const topics = [];
+    let section = '', target = report;
+    for (const line of lines.slice(1)) {
+      if (!line) continue;
+      if (line.startsWith('## ')) {
+        section = line.slice(3);
+        target = report;
+        if (section === '概览') continue;
+        const h = node('h2', clean(section));
+        h.id = 's-'+nav.childElementCount;
+        nav.append(jump(h.textContent, h.id));
+        report.append(h);
+        if (section === '议题') report.append(label, empty);
+      } else if (line.startsWith('### ')) {
+        target = node('section');
+        if (section === '议题') topics.push(target);
+        target.append(node('h3', clean(line.slice(4).replace(/^\[(.*)\]\(https:\/\/www\.zhihu\.com\/question\/\d+\)$/, '$1'))));
+        report.append(target);
+      } else if (line.startsWith('|')) {
+        const pair = line.match(/^\| ([^|]+) \| (.+) \|$/);
+        if (pair && pair[1] !== '项目') {
+          const value = clean(pair[2]);
+          dl.append(node('dt', pair[1]), node('dd', pair[1] === '检索'
+            ? value.replace(/[a-z_]+$/, reason => stops.get(reason) || reason) : value));
+        }
+      } else if (section === '来源') target.append(source(line));
+      else if (line.startsWith('- ')) target.append(claim(line.slice(2)));
+      else if (line.startsWith('**') && line.endsWith('**')) target.append(node('strong', clean(line.slice(2,-2))));
+      else if (section) {
+        if (/^(跨问题|单一问题) · 存在分歧 · /.test(line)) target.dataset.conflict = 'yes';
+        target.append(node('aside', clean(line.replace(/^> /,'').replace(/\[(问题 \d+)\]\(https:\/\/www\.zhihu\.com\/question\/\d+\)/g,'$1'))));
+      }
+    }
+    filter.onchange = () => {
+      for (const t of topics) t.hidden = filter.checked && !t.dataset.conflict;
+      empty.hidden = !filter.checked || topics.some(t => !t.hidden);
+    };
+    report.append(jump('回到报告开头', 'topic'));
+    return true;
+  }
+  get('open').onclick = get('replace').onclick = () => file.click();
+  file.onchange = async () => {
+    const selected = file.files[0];
+    if (!selected) return;
+    file.value = '';
+    notice.textContent = '正在读取本地文件…';
+    get('open').disabled = get('replace').disabled = true;
+    report.hidden = true;
+    let ok = false;
+    try { ok = selected.size <= 8 * 1024 * 1024 && render(await selected.text()); }
+    catch { ok = false; }
+    get('open').disabled = get('replace').disabled = false;
+    get('intro').hidden = ok;
+    get('replace').hidden = report.hidden = !ok;
+    notice.textContent = ok ? '' : '无法识别报告，请选择工具生成的 report.md（不超过 8 MB）。';
+    if (ok) get('topic').focus({ preventScroll: true });
+    else get('open').focus();
+    window.scrollTo(0,0);
+  };
+</script>
+</body>
+</html>

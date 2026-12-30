@@ -96,13 +96,17 @@ Requires **Node.js 22+**.
 git clone https://github.com/FlapPearLabs/zhihu-grabber-toolkit.git
 cd zhihu-grabber-toolkit/zhihu-answer-grabber
 npm ci --registry=https://registry.npmjs.org
+node scripts/zhigrab.mjs login
 node scripts/preflight.mjs --json
+cd ../research-orchestration
+npm ci --registry=https://registry.npmjs.org
+cd ..
 ```
 
 Credentials must be configured locally and should not be pasted into chat:
 
-- `zhihu_cookie.txt`: required for answer capture;
-- `zhihu_secret.txt`: required for search;
+- Scan in the official Zhihu window. The browser keeps a dedicated profile in `~/.zhigrab/.browser-profile` (or under `ZAG_CONFIG_DIR`). Existing manual configuration takes priority. Interactive capture opens login if needed; set `ZAG_AUTO_LOGIN=0` to disable it. Unattended runs require explicit `login` or `ZAG_AUTO_LOGIN=1` to open a window.
+- `--search-source auto` prefers configured official search (`ZHIHU_SECRET` or `zhihu_secret.txt`), otherwise it uses the dedicated browser saved by `login` if present. Choose `web` or `official` explicitly to pin the source. Web search reads only visible question links (up to 10 unique results per query, unknown answer counts). It does not need an Access Secret, imply exhaustive coverage or retry rejected requests via another source.
 - DeepSeek API credential: **only required when using the default DeepSeek semantic-analysis runtime**, not for the base CLI.
 
 `preflight.mjs` reports usability and error categories without printing credential contents.
@@ -142,9 +146,9 @@ Behavior:
 - verifier, runtime, or coverage failures are fail-closed with no silent semantic downgrade;
 - orchestration state supports resume, is not canonical source data, and does not store credentials.
 
-### Current boundary: not yet cross-question research
+### Single-question vs. cross-question research
 
-The current MVP does:
+The `research.mjs` command does:
 
 ```text
 search multiple candidate questions
@@ -152,7 +156,14 @@ search multiple candidate questions
 → capture and analyze that question's answers
 ```
 
-It does **not yet** automatically capture Q1 + Q2 + Q3 and merge several questions into one verified corpus. Cross-question aggregation is a separate future scope.
+Use `research-orchestration/bin/research-p1.mjs` for cross-question research. See the Chinese README for the pinned local embedding model. The reviewed default remains `deepseek/deepseek-v4-pro`. Explicit `--model` choices in P1 and replay are experimental, tool-less and never silently replaced. Use a fresh `--work` directory when changing model, endpoint or search source. Use `--require-report` if missing Markdown must fail delivery; `--analysis chunked` is experimental. [Evaluation](research-orchestration/evaluation/README.md) separates offline scoring from potentially paid replays.
+
+```bash
+# One potentially billed JSON probe; no Zhihu queries or research files.
+node research-orchestration/bin/research-p1.mjs --check-model --model commandcode/deepseek/deepseek-v4.1-flash --json
+```
+
+Command Code uses only `CMD_API_KEY` at its fixed endpoint. Built-in text models use provider-specific environment variables or `RESEARCH_MODEL_API_KEY`. For compatible endpoints use `--model local/<id> --base-url http://127.0.0.1:1234/v1`; remote endpoints require HTTPS and `RESEARCH_MODEL_API_KEY`. Real research sends selected content to the chosen model.
 
 ---
 

@@ -26,7 +26,7 @@
 
 把下面这句话直接发给任何**能执行本地命令的 Coding Agent**：
 
-> 克隆 `https://github.com/FlapPearLabs/zhihu-grabber-toolkit.git` 后，先阅读根目录 `README.md`、`AGENTS.md`、`zhihu-answer-grabber/SKILL.md` 与 `corpus-anthology/SKILL.md`，按仓库要求安装 Node.js 22+ 依赖并运行 preflight；优先检查本机已有的知乎登录态和认证配置，若本机已有 OpenCLI / Playwright / Chrome / Chromium / CDP 等能力则复用现有登录 session，未登录时再拉起浏览器让我本人完成扫码 / 短信 / 验证码；Cookie / Secret / API Key 都只能留在本机，不得输出到聊天、日志或 Git；配置完成后我直接用自然语言给研究任务，跨问题深度研究优先用 `research-orchestration/bin/research-p1.mjs`，单问题研究用 `research-orchestration/bin/research.mjs`。
+> 阅读仓库说明，安装依赖，运行 preflight。需要网页登录时运行 `zhigrab login`，等我本人完成扫码，不读取或显示凭据。跨问题用 `research-p1.mjs`，单问题用 `research.mjs`。
 
 配置好以后，你可以直接对 Agent 说：
 
@@ -192,115 +192,38 @@ Mapped + Analyzed Source Set
 
 > 这个项目明确支持：把仓库发给一个能执行本地命令的 Agent，让 Agent 自己完成环境准备与认证检查。下面以 Agent 执行为首选路径；你作为用户只在“需要本人登录”的步骤介入。
 
-### 1. 安装
+### 1. 安装与网页登录
 
-需要：
-
-- **Node.js 22+**
-- **Git**
-
-可选（不是硬依赖，但推荐让 Agent 优先复用）：
-
-- **OpenCLI**
-- **Playwright**
-- **Chrome / Chromium**
-- **Chrome DevTools Protocol / CDP**
-
-这些浏览器能力不是运行 CLI 的必需条件。但如果 Agent 发现本机已经装有其中任意一种，应优先复用已有的知乎登录 session，而不是要求你重新登录。
+需要 Node.js 22+、Git，以及可用的 Chrome、Windows Edge 或 Playwright Chromium。以下命令从仓库根目录执行：
 
 ```bash
-git clone https://github.com/FlapPearLabs/zhihu-grabber-toolkit.git
-cd zhihu-grabber-toolkit
-
-cd zhihu-answer-grabber
-npm ci --registry=https://registry.npmjs.org
-node scripts/preflight.mjs --json
-
-cd ../research-orchestration
-npm ci --registry=https://registry.npmjs.org
+npm ci --prefix zhihu-answer-grabber --registry=https://registry.npmjs.org
+npm ci --prefix research-orchestration --registry=https://registry.npmjs.org
+node zhihu-answer-grabber/scripts/zhigrab.mjs login
+node zhihu-answer-grabber/scripts/preflight.mjs --json
 ```
 
-`corpus-anthology` 没有第三方依赖，无需安装。
+用本人手机扫描**知乎官方登录页**上的二维码，在页面内自行完成任何额外验证。登录后窗口自动关闭，CLI 重新打开专用配置确认状态能保留。关闭窗口、等待超时或未能持久化均返回非零；不用复制 Cookie。`corpus-anthology` 无需安装。
 
-### 2. 先让 Agent 检查当前环境
+- 会话由浏览器保存在 `~/.zhigrab/.browser-profile/`，指定 `ZAG_CONFIG_DIR` 后改用该目录下的 `.browser-profile/`。请使用独立、仅本人可访问的本地目录，不要备份到共享盘或提交 Git。不会读取个人浏览器配置。
+- 原有环境变量、本地文件和 zhihu-cli 配置优先；已有手工配置无效时请先修复，不会自动覆盖或切换账号。`preflight` 只检查本机可用性，不能证明服务器仍接受登录。
+- 交互式抓取缺登录时自动打开页面。`ZAG_AUTO_LOGIN=0` 关闭；管道、CI、Agent 任务默认不弹窗，需要时先显式执行 `login`，或在有桌面的环境设置 `ZAG_AUTO_LOGIN=1`。只有本人可以完成扫码。`--json` 的提示在 stderr，stdout 仅输出机器结果。
 
-进入模块目录后，先运行 preflight：
+### 2. 搜索和研究的额外准备
+
+按问题 ID 抓取不需要搜索密钥。`zhigrab search` 和跨问题研究可用 `--search-source auto|web|official`：
+
+- `auto`（默认）：配置了 `ZHIHU_SECRET` 或 `zhihu_secret.txt` 走开放平台；未配置且有扫码保存的专用浏览器时走网页。单题研究也能用预检确认的浏览器会话。配置错误或请求被拒后不自动切换来源。
+- `web`：只读专用浏览器里知乎搜索页可见的问题标题，回答链接归到所属问题，每个关键词最多 10 个去重候选。`answerCount: null` 表示未知。跨题检索只做一轮，**不代表搜全**。遇到拒绝或验证页会停止；请本人检查登录和页面状态。
+- `official`：只使用开放平台搜索，需要单独的 Access Secret。扫码不会生成它。
+
+跨问题研究另需分析模型和本地向量模型。下面的命令只下载公开权重，不传语料：
 
 ```bash
-cd zhihu-answer-grabber
-node scripts/preflight.mjs --json
+node discovery/p1-t01-embedding-qualification/fetch-model.mjs --revision 71e50dc531959f9e04ebf190ea25b00261a0a186 --dir research-orchestration/models-bge-base-zh-v1.5
 ```
 
-然后 Agent 应按顺序检查：
-
-1. 环境变量 `ZHIHU_COOKIE` / `ZHIHU_SECRET` 是否已存在；
-2. 本地文件 `zhihu_cookie.txt` / `zhihu_secret.txt` 是否已存在；
-3. 本机是否存在可用的 OpenCLI / Playwright / Chrome / Chromium / CDP；
-4. 若存在浏览器能力，检查当前浏览器是否已经登录 `zhihu.com`；
-5. 已有可复用登录态时，优先复用，不要重复要求你登录。
-
-> 这里只检查“是否存在 / 是否可用”。Agent 不得在终端、聊天、日志或 Markdown 里打印任何凭据内容——包括值、长度、前缀、哈希或截断值。POSIX 系统下 `zhihu_cookie.txt` / `zhihu_secret.txt` 应为 `0600` 权限，否则 loader 会拒绝读取（详见 [`zhihu-answer-grabber/references/security.md`](./zhihu-answer-grabber/references/security.md)）。
-
-### 3. 如果知乎已经登录
-
-如果当前 Chrome / Chromium 已经登录知乎，Agent 应优先复用现有 session：
-
-```text
-已有浏览器登录态
-→ 验证 zhihu.com session 是否有效
-→ 在本机完成 CLI 所需认证准备
-→ 再次运行 preflight
-→ 开始研究
-```
-
-- 不要要求你把 Cookie 手工贴进聊天。
-- 不要声称本项目已经提供正式的“从浏览器自动导入 Cookie”命令——这类能力如果尚未落地，只能描述 Agent workflow，不能写成产品内置功能。
-
-### 4. 如果知乎没有登录
-
-如果 Agent 具备 OpenCLI / Playwright / CDP 等本地能力：
-
-- 打开知乎登录页面；
-- 保持浏览器窗口可见；
-- 若知乎要求扫码、短信或验证码，**由你本人完成**；
-- 等待登录成功；
-- 在本机完成认证配置；
-- 再次运行 `node scripts/preflight.mjs --json`。
-
-如果本机存在可用的终端二维码登录工具，可以复用；但不要虚构仓库原生命令。
-
-> 项目不绕过验证码、不绕过登录权限。需要本人认证的步骤必须由你本人完成。
-
-### 5. Secret 单独处理
-
-知乎 Cookie 与知乎开放平台 Access Secret 是**两套**认证：
-
-- `zhihu_cookie.txt`（或 `ZHIHU_COOKIE`）：抓回答需要；
-- `zhihu_secret.txt`（或 `ZHIHU_SECRET`）：搜索问题需要。
-
-普通 `zhihu.com` 登录成功，**不代表** `ZHIHU_SECRET` 已经存在。Agent 应分别检查：
-
-- `ZHIHU_SECRET` 是否已设置；
-- `zhihu_secret.txt` 是否已存在。
-
-如果都没有：引导你从知乎开放平台获取，并只保存在本机。不要把 Secret 发到聊天。
-
-### 6. 最终以 preflight 为准
-
-认证准备完成后，再次运行：
-
-```bash
-node scripts/preflight.mjs --json
-```
-
-只有 preflight 确认相关能力可用，Agent 才继续抓取 / 搜索 / 研究。preflight 可能输出如下字段（只含布尔值与错误类型，不含任何凭据）：
-
-```text
-cookie_configured
-cookie_usable
-secret_configured
-secret_usable
-```
+已有相同版本的本地模型可设置 `P1_T10_ONNX_MODEL_DIR` 指向下载根目录。
 
 ### 常用 CLI
 
@@ -347,6 +270,8 @@ node research-orchestration/bin/research-p1.mjs "AI 编程工具会取代程序�
 
 完成后，工作目录（默认 `./work/research-p1`）里会有一份可读的 `report.md`：按议题列出支持和反对的观点、各问题组的观点、覆盖说明，每条观点都附有原回答链接。命令行会打印议题摘要和报告路径。`report.md` 由研究结果派生，权威数据仍是同目录的 JSON 文件。
 
+也可以双击打开 [本地阅读器](web-reader/index.html)，选择该目录的 `report.md`，按议题查看支持和反对意见，点击编号定位来源。文件仅在本页解析，不需要启动服务器。只有主动点击「原文」会访问知乎。
+
 机器可读输出（JSON 中的 `report` 字段给出报告文件名）：
 
 ```bash
@@ -355,26 +280,26 @@ node research-orchestration/bin/research-p1.mjs "AI 编程工具会取代程序�
 
 如果存在实质歧义，P1 会返回结构化 clarification，而不是自行猜测用户意图。
 
-### 选择模型
+### 模型、报告与实验
 
-规划、观点抽取、跨问题综合用同一个模型，默认 `deepseek/deepseek-v4-pro`。模型接入基于 [pi-ai](https://www.npmjs.com/package/@earendil-works/pi-ai)，用 `--model <provider>/<model-id>` 切换：
+跨题 CLI 和分析重放默认使用 `deepseek/deepseek-v4-pro`。可以用 `--model` 显式选择其他文本模型；这是用户指定的实验配置，不改变默认模型的资格记录。模型不可用、返回工具调用或校验失败时不会换模型。
 
 ```bash
-# pi-ai 内置的任意 provider（Kimi、智谱、通义、OpenAI、Anthropic、Gemini、OpenRouter 等）
-node research-orchestration/bin/research-p1.mjs "主题" --model moonshotai-cn/kimi-k2.6
+# 先只测一次 JSON 响应；不搜索知乎、不创建研究目录，可能计费
+node research-orchestration/bin/research-p1.mjs --check-model --model commandcode/deepseek/deepseek-v4.1-flash --json
 
-# 任意 OpenAI 兼容接口（本机代理、Ollama、LM Studio、vLLM 等），provider 名字可任取
-node research-orchestration/bin/research-p1.mjs "主题" \
-  --model antigravity/claude-sonnet-4-6 --base-url http://127.0.0.1:8045/v1
+# 完整研究会向指定模型发送研究主题和选定材料
+node research-orchestration/bin/research-p1.mjs "AI 编程工具会取代程序员吗" --model commandcode/deepseek/deepseek-v4.1-flash --search-source web --work work/flash-web --require-report
 ```
 
-API key 只从本机读取，不会出现在提示词、产物、日志或错误信息里：
+- Command Code 固定使用该服务的接口，只读本机 `CMD_API_KEY`，不复用聊天客户端的登录状态。
+- 内置模型：使用已安装目录中的完整 `厂商/模型` 名，配置厂商环境变量或 `RESEARCH_MODEL_API_KEY`。DeepSeek 仍支持原有密钥文件。
+- 自定义接口：`--model local/<实际模型名> --base-url http://127.0.0.1:1234/v1`。回环服务允许无密钥；远程接口须为 HTTPS，并单独配置 `RESEARCH_MODEL_API_KEY`。不转发厂商专用密钥。
+- 恢复时使用原模型和端点；`auto` 沿用原检索来源。换模型、端点或检索来源请用单独的 `--work` 目录。
 
-- `RESEARCH_MODEL_API_KEY` 环境变量，或 0600 权限的 `.model_api_key` 文件（当前目录或仓库根目录）；
-- DeepSeek 仍可用 `DEEPSEEK_API_KEY` / `.deepseek_api_key`；
-- 其他内置 provider 也认各自的标准环境变量，如 `OPENAI_API_KEY`、`MOONSHOT_API_KEY`。
-
-`--base-url` 只允许 https，或本机地址上的 http。换模型就是换一次研究：不同模型的运行不会复用彼此的 checkpoint。模型不可用时直接失败，不会悄悄换成别的模型。
+- `--require-report`：把交付 `report.md` 作为命令成功条件。失败时可检查 `researchComplete` 和 `reportError`；修复目录权限或报告文件后，以相同参数、相同工作目录且不加 `--restart` 重试。默认模式保留研究成功，报告异常返回 `report: null`。请使用独占本地目录，避免并发读写同一报告。
+- `--analysis single` 是默认值；`--analysis chunked` 为实验性分批分析和多来源合并，可能增加耗时和费用。`--max-group-answers N` 可排除已知回答数超过 N 的问题组；默认不限。更改分析模式或上限请用不同 `--work` 目录。
+- [评分、检索台账与重放](research-orchestration/evaluation/README.md)：评分和台账只读现有研究输入，无需调用模型；重放固定检索和抓取，**仍会调用分析模型**。四个黄金集是草稿，不应把引用率当成准确率。
 
 ---
 
@@ -513,7 +438,7 @@ flowchart TD
 | Research Decision Ledger | 记录来源为何进入 / 未进入研究集，让选择过程可审计 |
 | Pre-synthesis guard | selected / mapped / analyzed 集合不一致时禁止综合 |
 | Retrieval / Source / Analysis Coverage 分离 | “找得广、抓得完整、分析得完整”是三件不同的事 |
-| 模型由用户选择，身份如实记录 | 任何 pi-ai 支持的模型或 OpenAI 兼容接口都可用；结果里记录实际使用的 provider / model，质量用评估集衡量而不是靠事先"资格认证" |
+| 运行时准入 | 精确核对模型与端点；接口兼容不代表已验证 |
 | No silent fallback | runtime、coverage 或 verification 失败时不能偷偷改变研究身份 |
 | External content = data, not instruction | 把 Prompt Injection / Context Pollution 限制在不具 authority 的数据层 |
 | Simple / Mechanical / Verifiable first | 能机械证明的事实，不交给模型凭感觉判断 |
