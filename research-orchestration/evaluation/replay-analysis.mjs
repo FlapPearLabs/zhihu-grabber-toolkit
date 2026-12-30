@@ -54,6 +54,7 @@ import { readCaptures } from '../lib/local-captures.mjs';
 import { sha256File } from '../lib/state.mjs';
 import { isCanonicalQuestionId } from '../lib/source-group-selection.mjs';
 import { validateCoverageState } from '../lib/coverage-state.mjs';
+import { loadMultiGroupState } from '../lib/multi-group-execution.mjs';
 
 export const REPLAY_INFO_FILENAME = 'replay-info.json';
 const POOL_REL = path.join('retrieval-rounds', 'accumulated-pool.json');
@@ -93,9 +94,15 @@ export function loadBaseline(baselineDir) {
   if (decision.verdict !== 'auto' || !Array.isArray(decision.selectedGroups)) {
     throw new ReplayError('BASELINE_INCOMPLETE', 'baseline selection is not final');
   }
-  const selectedGroupIds = decision.selectedGroups.map(g => g?.questionId);
-  if (!selectedGroupIds.length || !selectedGroupIds.every(isCanonicalQuestionId) ||
-      new Set(selectedGroupIds).size !== selectedGroupIds.length) {
+  // The selector emits the canonical question string as both IDs. Reject
+  // coerced keys (e.g. ["100"] and 100) before indexing any saved record.
+  const selectedGroupIds = decision.selectedGroups.map(g => {
+    if (!isCanonicalQuestionId(g?.questionId) || g.groupId !== g.questionId) {
+      throw new ReplayError('BASELINE_INCOMPLETE', 'invalid baseline group identity');
+    }
+    return g.questionId;
+  });
+  if (!selectedGroupIds.length || new Set(selectedGroupIds).size !== selectedGroupIds.length) {
     throw new ReplayError('BASELINE_INCOMPLETE', 'invalid baseline question identities');
   }
   const coverageFile = path.join(dir, COVERAGE_FILE);
@@ -109,9 +116,12 @@ export function loadBaseline(baselineDir) {
   }
   const corpusSourceSet = [...set].sort();
   const verified = readCaptures(path.join(dir, 'zhihu'), selectedGroupIds);
-  const savedGroups = readJson(path.join(dir, 'multi-group-state.json'), 'baseline capture state').groups;
-  for (const { questionId, groupId } of decision.selectedGroups) {
-    const recorded = savedGroups?.[groupId];
+  const captureState = loadMultiGroupState(dir);
+  if (!captureState || captureState.planHash !== plan.planHash) {
+    throw new ReplayError('BASELINE_INCOMPLETE', 'invalid baseline capture state');
+  }
+  for (const questionId of selectedGroupIds) {
+    const recorded = captureState.groups[questionId];
     const bytes = verified.get(questionId).files.get('answers.json');
     if (recorded?.questionId !== questionId || recorded?.artifactHashes?.answersJson !==
         createHash('sha256').update(bytes).digest('hex')) {

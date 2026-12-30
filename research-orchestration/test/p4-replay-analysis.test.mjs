@@ -35,6 +35,7 @@ import { replayAnalysis, REPLAY_INFO_FILENAME } from '../evaluation/replay-analy
 import { captureAdapter, completedRun, embeddingProvider, runner, runtime, tmpDir } from './helpers/p1-offline-run.mjs';
 import { fakeModelFetch, messagesOf } from './helpers/fake-model-transport.mjs';
 import { EVAL_DIR } from '../evaluation/run-scoring.mjs';
+import { validateCoverageState } from '../lib/coverage-state.mjs';
 
 const CLI = fileURLToPath(new URL('../evaluation/replay-analysis.mjs', import.meta.url));
 const tokensOf = (projection) => [...String(projection).matchAll(/\[BEGIN UNTRUSTED_DATA token=([A-Za-z0-9]+)/g)].map((m) => m[1]);
@@ -485,12 +486,14 @@ test('a split marker alone is prior paid work, unlike a fresh split in one proce
   for (const resumed of [true, false]) {
     const outDir = path.join(root, resumed ? 'resumed' : 'fresh');
     const fetchImpl = fakeModelFetch((body, { call }) => {
-      if (!resumed && call === 1) return { finish: 'length' };
+      const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
+      if (!resumed && call === 1) return { finish: 'length', usage };
       const { user } = messagesOf(body);
       const tokenRefs = tokensOf(user);
-      if (tokenRefs.length) return JSON.stringify({ claims: [{ kind: 'main', statement: '观点', tokenRefs }] });
+      if (tokenRefs.length) return { usage, text: JSON.stringify({ claims: [{ kind: 'main', statement: '观点', tokenRefs }] }) };
       const { claims } = JSON.parse(user);
-      return claims[0].id ? JSON.stringify({ merged: [{ kind: 'main', statement: '观点', memberIds: claims.map(c => c.id) }] }) : answer(body);
+      const text = claims[0].id ? JSON.stringify({ merged: [{ kind: 'main', statement: '观点', memberIds: claims.map(c => c.id) }] }) : answer(body);
+      return { text, usage };
     });
     const done = await replayAnalysis(baseline, { ...chunk, outDir, resumeFrom: resumed ? marker : null, fetchImpl });
     assert.equal(done.ok, true, JSON.stringify(done.info));
@@ -503,6 +506,7 @@ test('a split marker alone is prior paid work, unlike a fresh split in one proce
     assert.equal(chunked.costScope, resumed ? 'resumed_partial' : 'single_process');
     assert.equal(chunked.calls, resumed ? null : fetchImpl.calls.length);
     if (resumed) assert.deepEqual([chunked.inputTokens, chunked.outputTokens, chunked.elapsedMs], [null, null, null]);
+    else assert.deepEqual([chunked.inputTokens, chunked.outputTokens], [10 * fetchImpl.calls.length, 5 * fetchImpl.calls.length]);
   }
 });
 
@@ -523,6 +527,13 @@ test('replay rejects corruption markers and absent or changed coverage before an
   writeJson(baseline, 'source-group-selection-decision.json', decision);
   await assert.rejects(attempt('array-id'), e => e.code === 'BASELINE_INCOMPLETE');
   group.questionId = id;
+  for (const [name, malformed] of [['array-group', [id]], ['numeric-group', Number(id)], ['different-group', '999']]) {
+    group.groupId = malformed;
+    writeJson(baseline, 'source-group-selection-decision.json', decision);
+    await assert.rejects(attempt(name), e => e.code === 'BASELINE_INCOMPLETE');
+    assert.equal(fetchImpl.calls.length, 0);
+  }
+  group.groupId = id;
   writeJson(baseline, 'source-group-selection-decision.json', decision);
   const file = path.join(baseline, 'zhihu/100/answers.json');
   const initial = fs.readFileSync(file);
@@ -535,9 +546,9 @@ test('replay rejects corruption markers and absent or changed coverage before an
   const oldCoverage = fs.readFileSync(coverage);
   const state = readJson(baseline, 'orchestration-state.json');
   for (const [name, ref] of [['blank', '  '], ['unsafe', '/etc/private'], ['malformed', 'false-ref']]) {
-    const ledger = JSON.parse(oldCoverage);
-    ledger.analysisCoverage.selectedCorpusSourceSet[0] = ref;
-    const value = JSON.stringify(ledger);
+    const originalRef = JSON.parse(oldCoverage).analysisCoverage.selectedCorpusSourceSet[0];
+    const value = oldCoverage.toString('utf8').replaceAll(originalRef, ref);
+    if (name === 'malformed') assert.equal(validateCoverageState(JSON.parse(value)).ok, true);
     fs.writeFileSync(coverage, value);
     writeJson(baseline, 'orchestration-state.json', { ...state, hashes: { ...state.hashes, coverageState: sha256(value) } });
     await assert.rejects(attempt(name), e => e.code === 'BASELINE_INCOMPLETE');
