@@ -198,7 +198,8 @@ function buildSourceProjection({ token, text, renderer }) {
   const inner = projected.metadataOnly
     ? '[METADATA_ONLY no_extractable_text omitted_by_policy]'
     : projected.text;
-  return { projection: fenceProjectedSource(token, inner), inlineCodeOnly: projected.inlineCodeOnly === true };
+  return { projection: fenceProjectedSource(token, inner), inlineCodeOnly: projected.inlineCodeOnly === true,
+    metadataOnly: projected.metadataOnly === true };
 }
 
 // Framing stays controller-owned; the explicit-empty path supplies only a
@@ -282,6 +283,74 @@ function validateClaimItems(items, kind, idByToken, maxStatementChars) {
 // ---------------------------------------------------------------------------
 
 /**
+ * Project EVERY selected source of one group BEFORE any semantic fetch: any
+ * loader / projection / isolation failure rejects the whole group with ZERO
+ * runtime transport calls (fail-closed ordering, Issue #92). sections[i] is
+ * the fenced projection of token String(i + 1).
+ */
+export async function projectGroupSources({ group, groupId, sourceContentLoader }) {
+  const { tokenById, idByToken } = issueSourceTokens(group);
+  const canonicalIds = group.selectedSourceRefs.map((r) => r.canonicalSourceId);
+  // P1-R04: preload the reviewed parse5 whitelist renderer ONCE per group
+  // analysis (null in bare environments — markup content then fails closed).
+  const renderer = await loadAgentProjectionRenderer();
+  const sections = [];
+  let metadataOnlyCount = 0;
+  const explicitEmptySourceIds = new Set();
+  const inlineCodeOnlySourceIds = new Set();
+  for (const ref of group.selectedSourceRefs) {
+    let content;
+    try {
+      content = sourceContentLoader(ref.verifiedArtifactRef, ref.canonicalSourceId);
+    } catch (error) {
+      throw new SeamCError(
+        SEAM_C_SOURCE_FAILURE,
+        `source ${ref.canonicalSourceId} read failed — group ${groupId} fails closed (no partial results)`,
+        { details: { groupId } },
+      );
+    }
+    const explicitEmpty = isVerifiedExplicitEmptyContent(content, ref);
+    const token = tokenById.get(ref.canonicalSourceId);
+    const built = explicitEmpty
+      ? { projection: fenceProjectedSource(token, '[METADATA_ONLY no_extractable_text upstream_explicit_empty_content]'), inlineCodeOnly: false }
+      : buildSourceProjection({ token, text: content, renderer });
+    const { projection } = built;
+    if (explicitEmpty || built.metadataOnly || built.inlineCodeOnly) metadataOnlyCount += 1;
+    if (explicitEmpty) explicitEmptySourceIds.add(ref.canonicalSourceId);
+    if (built.inlineCodeOnly) inlineCodeOnlySourceIds.add(ref.canonicalSourceId);
+    assertProjectionIsolation(projection, { forbidden: canonicalIds });
+    sections.push(projection);
+  }
+  return { idByToken, canonicalIds, sections, explicitEmptySourceIds, inlineCodeOnlySourceIds, metadataOnlyCount };
+}
+
+export const DEFAULT_MAX_BATCH_SOURCES = 40;
+export const DEFAULT_MAX_BATCH_CHARS = 60_000;
+
+/**
+ * Split projected sources into consecutive batches: at most maxSources
+ * sources and maxChars characters each; a source longer than maxChars gets a
+ * batch of its own (it is never cut). Returns arrays of section indexes.
+ */
+export function partitionIntoBatches(sections, { maxSources = DEFAULT_MAX_BATCH_SOURCES, maxChars = DEFAULT_MAX_BATCH_CHARS } = {}) {
+  const batches = [];
+  let current = [];
+  let chars = 0;
+  sections.forEach((section, index) => {
+    const size = String(section).length;
+    if (current.length > 0 && (current.length >= maxSources || chars + size > maxChars)) {
+      batches.push(current);
+      current = [];
+      chars = 0;
+    }
+    current.push(index);
+    chars += size;
+  });
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
+/**
  * Extract claims for ONE group. Every source is projected and analyzed; ANY
  * failure (loader, transport, validation) throws — the group fails closed and
  * NO partial group result escapes.
@@ -310,41 +379,9 @@ export async function extractPerGroupClaims({
     throw new SeamCError(SEAM_C_RUNTIME_UNAVAILABLE, 'sourceContentLoader (controller-owned IO) unavailable — fail closed');
   }
 
-  const { tokenById, idByToken } = issueSourceTokens(group);
-  const canonicalIds = group.selectedSourceRefs.map((r) => r.canonicalSourceId);
-
-  // P1-R04: preload the reviewed parse5 whitelist renderer ONCE per group
-  // analysis (null in bare environments — markup content then fails closed).
-  const renderer = await loadAgentProjectionRenderer();
-
-  // Full-coverage projection of EVERY selected source BEFORE any semantic
-  // fetch: any projection build / isolation failure below rejects the whole
-  // group with ZERO runtime transport calls (fail-closed ordering, Issue #92).
-  const sections = [];
-  const explicitEmptySourceIds = new Set();
-  const inlineCodeOnlySourceIds = new Set();
-  for (const ref of group.selectedSourceRefs) {
-    let content;
-    try {
-      content = sourceContentLoader(ref.verifiedArtifactRef, ref.canonicalSourceId);
-    } catch (error) {
-      throw new SeamCError(
-        SEAM_C_SOURCE_FAILURE,
-        `source ${ref.canonicalSourceId} read failed — group ${groupId} fails closed (no partial results)`,
-        { details: { groupId } },
-      );
-    }
-    const explicitEmpty = isVerifiedExplicitEmptyContent(content, ref);
-    const token = tokenById.get(ref.canonicalSourceId);
-    const built = explicitEmpty
-      ? { projection: fenceProjectedSource(token, '[METADATA_ONLY no_extractable_text upstream_explicit_empty_content]'), inlineCodeOnly: false }
-      : buildSourceProjection({ token, text: content, renderer });
-    const { projection } = built;
-    if (explicitEmpty) explicitEmptySourceIds.add(ref.canonicalSourceId);
-    if (built.inlineCodeOnly) inlineCodeOnlySourceIds.add(ref.canonicalSourceId);
-    assertProjectionIsolation(projection, { forbidden: canonicalIds });
-    sections.push(projection);
-  }
+  const { idByToken, canonicalIds, sections, explicitEmptySourceIds, inlineCodeOnlySourceIds } = await projectGroupSources({
+    group, groupId, sourceContentLoader,
+  });
   const groupProjection = sections.join('\n');
 
   let output;

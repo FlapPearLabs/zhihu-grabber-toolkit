@@ -371,6 +371,72 @@ test('CE7d: the P1 entrypoint validates --model / --base-url before any work (us
 // behavioral counterexamples (offline; composer + runtime adapter via dynamic import)
 // ---------------------------------------------------------------------------
 
+function capturedFixture(t) {
+  const root = tmpWork('p1-local-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const raw = path.join(root, 'raw');
+  const dir = path.join(raw, '123');
+  fs.mkdirSync(dir, { recursive: true });
+  const doc = answersJsonFor('123', ['第一项测试内容。', '独立的第二项证据。']);
+  doc.answers.forEach((a, i) => { a.id = String(300 + i); });
+  doc.answerCount = 3;
+  fs.writeFileSync(path.join(dir, 'answers.json'), JSON.stringify(doc));
+  fs.writeFileSync(path.join(dir, 'answers.md'), '## 1. 甲\n文字\n## 2. 乙\n文字\n');
+  fs.writeFileSync(path.join(dir, '.progress.json'), '{"done":true}');
+  return { raw, dir, out: path.join(root, 'out'), questionList: '123', topic: '主题' };
+}
+
+test('local corpus prepares a real handoff and bounded projections, never a completed analysis', async t => {
+  const { prepareCorpus, checkPrepared } = await import('../lib/prepared-corpus.mjs');
+  const input = capturedFixture(t);
+  const prepared = await prepareCorpus({ ...input, embeddingProvider: testEmbeddingProvider() });
+  assert.equal(prepared.selected, 2);
+  assert.equal(prepared.groups[0].countMismatch, true);
+  assert.equal(prepared.groups[0].batches, 1);
+  assert.equal(prepared.groups[0].largestBatchChars, prepared.groups[0].singleChars);
+  assert.equal(readState(input.out).stage, 'ANALYZE');
+  assert.equal(fs.existsSync(path.join(input.out, 'research-result.json')), false);
+  assert.equal(fs.existsSync(path.join(input.dir, 'handoff.json')), false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(input.out, 'zhihu/123/handoff.json'))).verified, true);
+  assert.equal(checkPrepared(input.out).fingerprint, prepared.fingerprint);
+  assert.throws(() => checkPrepared(input.out, '0'.repeat(64)), { code: 'INPUT_CHANGED' });
+  const planFile = path.join(input.out, 'research-plan.json');
+  const plan = fs.readFileSync(planFile);
+  fs.appendFileSync(planFile, ' ');
+  assert.throws(() => checkPrepared(input.out), { code: 'INPUT_CHANGED' });
+  fs.writeFileSync(planFile, plan);
+  assert.equal(checkPrepared(input.out, prepared.fingerprint).status, 'intact');
+  const copied = path.join(input.out, 'zhihu/123/answers.json');
+  assert.deepEqual(fs.readFileSync(copied), fs.readFileSync(path.join(input.dir, 'answers.json')));
+  fs.appendFileSync(copied, ' ');
+  assert.throws(() => checkPrepared(input.out), { code: 'INPUT_CHANGED' });
+});
+
+test('local corpus rejects invalid input, aliases and occupied outputs before analysis', async t => {
+  const { prepareCorpus } = await import('../lib/prepared-corpus.mjs');
+  const f = capturedFixture(t);
+  const prepare = (overrides = {}) => prepareCorpus({ ...f, ...overrides, embeddingProvider: testEmbeddingProvider() });
+  await assert.rejects(prepare({ questionList: '123,123' }), { code: 'INVALID_SCOPE' });
+  await assert.rejects(prepare({ questionList: '123,999' }), { code: 'CAPTURE_INVALID' });
+  await assert.rejects(prepare({ out: path.join(f.dir, 'child') }), { code: 'UNSAFE_OUTPUT' });
+  await assert.rejects(prepare({ out: path.dirname(f.raw) }), { code: 'UNSAFE_OUTPUT' });
+  const alias = path.join(path.dirname(f.raw), 'alias');
+  fs.symlinkSync(f.raw, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(prepare({ raw: alias }), { code: 'CAPTURE_INVALID' });
+  await assert.rejects(prepare({ out: path.join(alias, 'nested') }), { code: 'UNSAFE_OUTPUT' });
+  assert.equal(fs.existsSync(path.join(f.raw, 'nested')), false);
+  const corrupt = path.join(f.dir, 'answers.json.corrupt-1');
+  fs.writeFileSync(corrupt, 'broken');
+  await assert.rejects(prepare(), { code: 'CAPTURE_INVALID' });
+  fs.unlinkSync(corrupt);
+  fs.writeFileSync(path.join(f.dir, '.progress.json'), '{"done":false}');
+  await assert.rejects(prepare(), { code: 'CAPTURE_INVALID' });
+  fs.writeFileSync(path.join(f.dir, '.progress.json'), '{"done":true}');
+  fs.writeFileSync(path.join(f.dir, 'answers.json'), '{"questionId":"999","answers":[{"id":"123"},{"id":"124"}]}');
+  await assert.rejects(prepare(), { code: 'CAPTURE_INVALID' });
+  assert.equal(fs.existsSync(f.out), false);
+});
+
 test('explicit question list selects only the requested IDs without a planner or search, and binds resume', async t => {
   const { composeP1Research } = await import('../lib/p1-runtime-composer.mjs');
   const { explicitQuestions } = await import('../lib/explicit-questions.mjs');

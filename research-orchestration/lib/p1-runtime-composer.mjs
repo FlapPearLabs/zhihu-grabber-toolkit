@@ -958,6 +958,7 @@ export async function composeP1Research({
   workDir,
   plan: injectedPlan = null,
   questionIds,
+  preparationId = null,
   runtime = null,
   seam = null,
   captureAdapter = null,
@@ -1000,8 +1001,14 @@ export async function composeP1Research({
   // Runtime: one model for the whole chain (planner/T13/T14), chosen by the
   // caller (default deepseek/deepseek-v4-pro). A malformed or unavailable
   // runtime fails closed — there is no fallback model.
+  const preparing = preparationId !== null;
+  if (preparing && (!HEX64_BINDING.test(preparationId) || !questionIds?.length ||
+      !injectedPlan || !seam || !captureAdapter || runtime || model || modelBaseUrl ||
+      planner || targetedSubphase || clarificationResponse || restart)) {
+    return fail(CFC_STATE_INVALID, 'local preparation requires a fixed corpus and no model');
+  }
   let effectiveRuntime = runtime;
-  if (effectiveRuntime === null || effectiveRuntime === undefined) {
+  if (!preparing && (effectiveRuntime === null || effectiveRuntime === undefined)) {
     // Capability isolation is gated PER RUNTIME (V0.3 §5 / R2-4 / §T5): only a
     // runtime with a NAMED CAPABILITY_ISOLATION_AVAILABLE = YES in the approved
     // scope may be ENABLED, and NO/UNKNOWN fails closed as
@@ -1052,7 +1059,7 @@ export async function composeP1Research({
       return fail(CFC_RUNTIME_NOT_SUPPORTED, error?.message ?? String(error));
     }
   }
-  if (!isResearchRuntimeIdentity(effectiveRuntime)) {
+  if (!preparing && !isResearchRuntimeIdentity(effectiveRuntime)) {
     return fail(CFC_RUNTIME_NOT_SUPPORTED, `runtime identity is malformed — refusing ${String(effectiveRuntime?.runtimeId ?? 'unknown')}`);
   }
 
@@ -1067,7 +1074,7 @@ export async function composeP1Research({
   // bound fails closed here; there is no fallback to the wider key.
   let runtimeKey;
   try {
-    runtimeKey = runtimeRunKey(effectiveRuntime);
+    runtimeKey = preparing ? `local-preparation:${preparationId}` : runtimeRunKey(effectiveRuntime);
   } catch (error) {
     return fail(CFC_RUNTIME_NOT_SUPPORTED, error?.message ?? String(error));
   }
@@ -1742,6 +1749,12 @@ export async function composeP1Research({
     state.stage = STAGE_ANALYZE;
     recordLedgerBinding(state, workDir);
     writeState(workDir, state);
+
+    // The ANALYZE checkpoint contains the actual selected set but no
+    // analyzed answers. A local input snapshot is never a COMPLETE run.
+    if (preparing) {
+      return { ok: true, prepared: true, runId, manifest: execution.manifest, corpus: corpus.corpusArtifact };
+    }
 
     const analysis = await analyzeSelectedCorpus({
       coverageState, corpusArtifact: corpus.corpusArtifact, manifest: execution.manifest,
