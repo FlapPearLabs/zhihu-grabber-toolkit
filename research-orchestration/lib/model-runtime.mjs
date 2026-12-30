@@ -63,6 +63,9 @@ export const CUSTOM_CONTEXT_WINDOW = 200_000;
 export const CUSTOM_MAX_TOKENS = 32_768;
 
 const RUNTIME_SUFFIX = '-api-tool-less';
+const COMMANDCODE_PROVIDER = 'commandcode';
+const COMMANDCODE_ENDPOINT = 'https://api.commandcode.ai/provider/v1';
+const COMMANDCODE_SESSION_HEADER = 'CommandCode-Session-Id';
 const PROVIDER_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;
 const RUNTIME_ID = /^[a-z0-9][a-z0-9-]{0,63}-api-tool-less$/;
@@ -540,6 +543,10 @@ export async function createModelRuntime({
   const { provider, modelId } = parseModelSpec(spec);
   const custom = baseUrl !== null && baseUrl !== undefined && baseUrl !== '';
   const endpoint = custom ? validateBaseUrl(baseUrl) : null;
+  // One session id per runtime, only for the official Command Code endpoint.
+  const commandcodeSessionId = provider === COMMANDCODE_PROVIDER && endpoint === COMMANDCODE_ENDPOINT
+    ? crypto.randomUUID()
+    : null;
   // A DECLARED credential profile is refused outright, before a credential is
   // resolved, a provider is loaded, a transport is built or any run artifact can
   // be written. There is no safe way to prove an arbitrary label is not a
@@ -547,6 +554,14 @@ export async function createModelRuntime({
   // not be read), and persisting the value or a digest of it is equally unsafe.
   assertNoCredentialProfile(declaredCredentialProfileLabel({ profile: credentialProfile, env }));
   const key = apiKey !== undefined ? apiKey : resolveModelApiKey({ provider, custom, env, cwd }).key;
+  function transport(url, init) {
+    const options = { ...init, redirect: 'error' };
+    if (commandcodeSessionId) {
+      options.headers = new Headers(init?.headers);
+      options.headers.set(COMMANDCODE_SESSION_HEADER, commandcodeSessionId);
+    }
+    return (fetchImpl ?? fetch)(url, options);
+  }
   const { models, model } = await loadModel({ provider, modelId, baseUrl: endpoint, injectedModels });
   const tuning = requestTuning({ provider, custom });
   const identity = runtimeIdentityFor({ provider, modelId });
@@ -562,7 +577,7 @@ export async function createModelRuntime({
         messages: [{ role: 'user', content: user, timestamp: started }],
       }, {
         ...(key ? { apiKey: key } : {}),
-        ...(typeof fetchImpl === 'function' ? { fetch: fetchImpl } : {}),
+        fetch: transport,
         signal: controller.signal,
         maxRetries: 0,
         maxTokens: Math.min(maxTokens, Number(model.maxTokens) || maxTokens),

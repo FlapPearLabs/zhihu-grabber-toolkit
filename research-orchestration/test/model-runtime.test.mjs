@@ -17,6 +17,7 @@
  *   M10 unknown provider/model fails closed with model_not_found
  *   M11 retries back off (5s, 30s); a provider "Wait Ns" hint is honoured,
  *       capped at 120s; bad output retries after 1s; hint text never surfaces
+ *   M12 Command Code: one session id per runtime, official endpoint only
  *
  * Offline: the fake SSE transport in test/helpers/fake-model-transport.mjs.
  */
@@ -248,4 +249,63 @@ test('M10: unknown provider or model fails closed with model_not_found', async (
   await assert.rejects(() => createModelRuntime({ spec: 'deepseek/no-such-model', apiKey: 'k' }), /model_not_found: provider "deepseek" has no model/);
   const rt = await createModelRuntime({ spec: 'moonshotai-cn/kimi-k2.6', apiKey: 'k' });
   assert.deepEqual({ runtimeId: rt.runtimeId, model: rt.model }, { runtimeId: 'moonshotai-cn-api-tool-less', model: 'kimi-k2.6' });
+});
+
+test('M12: Command Code sends one CommandCode-Session-Id per runtime to the official endpoint only', async () => {
+  const COMMANDCODE_URL = 'https://api.commandcode.ai/provider/v1';
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+  async function commandcodeRuntime(baseUrl = COMMANDCODE_URL) {
+    const fetchImpl = fakeModelFetch('{"ok":true}');
+    const redirects = [];
+    const runtime = await createModelRuntime({
+      spec: 'commandcode/commandcode-model',
+      baseUrl,
+      apiKey: TEST_API_KEY,
+      fetchImpl: (url, init) => { redirects.push(init?.redirect); return fetchImpl(url, init); },
+      maxAttempts: 1,
+    });
+    return { runtime, calls: fetchImpl.calls, redirects };
+  }
+
+  // Same runtime: every provider call carries the same session id.
+  const first = await commandcodeRuntime();
+  await first.runtime.completeJson({ system: 's', user: 'u' });
+  await first.runtime.completeJson({ system: 's', user: 'u' });
+  assert.equal(first.calls.length, 2);
+  const sessionId = first.calls[0].headers['commandcode-session-id'];
+  assert.match(sessionId, UUID);
+  assert.equal(first.calls[1].headers['commandcode-session-id'], sessionId, 'calls of one runtime share one session id');
+  assert.equal(first.calls[0].headers['x-commandcode-session-id'], undefined, 'the header has no X prefix');
+  assert.equal(first.calls[0].headers.authorization, `Bearer ${TEST_API_KEY}`);
+  assert.equal(first.calls[1].headers.authorization, `Bearer ${TEST_API_KEY}`);
+  assert.deepEqual(first.redirects, ['error', 'error']);
+
+  // A separate runtime gets a different id; the trailing slash validates to the same endpoint.
+  const second = await commandcodeRuntime(`${COMMANDCODE_URL}/`);
+  await second.runtime.completeJson({ system: 's', user: 'u' });
+  const secondId = second.calls[0].headers['commandcode-session-id'];
+  assert.match(secondId, UUID);
+  assert.notEqual(secondId, sessionId, 'separate runtimes get separate session ids');
+
+  // Non-matching configurations never send the header and keep authorization.
+  const deepseek = await fakeModelRuntime('{"ok":true}');
+  await deepseek.runtime.completeJson({ system: 's', user: 'u' });
+  assert.equal(deepseek.calls[0].headers['commandcode-session-id'], undefined);
+  assert.equal(deepseek.calls[0].headers.authorization, `Bearer ${TEST_API_KEY}`);
+
+  const customHost = await fakeModelRuntime('{"ok":true}', {
+    spec: 'commandcode/commandcode-model',
+    baseUrl: 'https://api.example.com/provider/v1',
+  });
+  await customHost.runtime.completeJson({ system: 's', user: 'u' });
+  assert.equal(customHost.calls[0].headers['commandcode-session-id'], undefined, 'custom hosts never receive the session id');
+  assert.equal(customHost.calls[0].headers.authorization, `Bearer ${TEST_API_KEY}`);
+
+  const otherProvider = await fakeModelRuntime('{"ok":true}', {
+    spec: 'antigravity/commandcode-model',
+    baseUrl: COMMANDCODE_URL,
+  });
+  await otherProvider.runtime.completeJson({ system: 's', user: 'u' });
+  assert.equal(otherProvider.calls[0].headers['commandcode-session-id'], undefined, 'other providers never receive the session id');
 });
