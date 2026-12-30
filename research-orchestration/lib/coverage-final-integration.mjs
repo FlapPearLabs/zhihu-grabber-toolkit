@@ -745,13 +745,14 @@ export async function analyzeSelectedCorpus({
  */
 export async function produceSynthesisWithCoverage({
   coverageState, seamCArtifact, runtime, workDir, priorSynthesis = null, journal,
+  compactSynthesis = false,
 } = {}) {
   requireJournalAtStage(journal, STAGE_CROSS_SOURCE_SYNTHESIS);
   if (!isNonEmptyString(workDir)) {
     failClosed(CFI_ERROR_INVALID_INPUT, 'produceSynthesisWithCoverage requires workDir');
   }
 
-  const result = await produceCrossSourceSynthesis({ seamCArtifact, runtime, coverageState, priorSynthesis });
+  const result = await produceCrossSourceSynthesis({ seamCArtifact, runtime, coverageState, priorSynthesis, compactSynthesis });
   for (const rejected of result.rejectedProposals ?? []) {
     appendEvent(workDir, { event: 'model_output_rejected', stage: 'synthesis', attempt: rejected.attempt, reason: rejected.reason });
   }

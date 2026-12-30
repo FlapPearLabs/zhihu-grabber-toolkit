@@ -233,9 +233,9 @@ export function assertProjectionIsolation(projection, { forbidden }) {
 // runtime output validation (untrusted DATA — never trusted instructions)
 // ---------------------------------------------------------------------------
 
-function assertNoIdentityKeys(value, path = '$') {
+function assertNoIdentityKeys(value) {
   if (Array.isArray(value)) {
-    value.forEach((item, i) => assertNoIdentityKeys(item, `${path}[${i}]`));
+    value.forEach(item => assertNoIdentityKeys(item));
     return;
   }
   if (isPlainObject(value)) {
@@ -243,10 +243,10 @@ function assertNoIdentityKeys(value, path = '$') {
       if (MODEL_FORBIDDEN_IDENTITY_KEYS.includes(key)) {
         throw new SeamCError(
           SEAM_C_MODEL_OWNED_IDENTITY,
-          `runtime output carries controller-owned identity key '${key}' at ${path} — the model never owns identity`,
+          'runtime output carries a controller-owned identity key — the model never owns identity',
         );
       }
-      assertNoIdentityKeys(child, `${path}.${key}`);
+      assertNoIdentityKeys(child);
     }
   }
 }
@@ -262,14 +262,14 @@ function validateClaimItems(items, kind, idByToken, maxStatementChars) {
     }
     for (const key of Object.keys(item)) {
       if (key !== 'tokenRef' && key !== 'statement') {
-        throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, `runtime output ${kind} item has unexpected key '${key}'`);
+        throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, `runtime output ${kind} item has unexpected key`);
       }
     }
     const { tokenRef, statement } = item;
     if (!isNonEmptyString(tokenRef) || !idByToken.has(tokenRef)) {
       // Unknown token = an identity-ownership attempt (the model may only
       // reference tokens the controller actually issued).
-      throw new SeamCError(SEAM_C_MODEL_OWNED_IDENTITY, `runtime output ${kind} references unknown token '${String(tokenRef).slice(0, 24)}'`);
+      throw new SeamCError(SEAM_C_MODEL_OWNED_IDENTITY, `runtime output ${kind} references unknown token`);
     }
     if (!isNonEmptyString(statement) || statement.trim() === '' || statement.length > maxStatementChars) {
       throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, `runtime output ${kind} statement violates the short-token data contract`);
@@ -299,6 +299,7 @@ export async function projectGroupSources({ group, groupId, sourceContentLoader 
   let metadataOnlyCount = 0;
   const explicitEmptySourceIds = new Set();
   const inlineCodeOnlySourceIds = new Set();
+  const metadataOnlySourceIds = new Set();
   for (const ref of group.selectedSourceRefs) {
     let content;
     try {
@@ -319,10 +320,11 @@ export async function projectGroupSources({ group, groupId, sourceContentLoader 
     if (explicitEmpty || built.metadataOnly || built.inlineCodeOnly) metadataOnlyCount += 1;
     if (explicitEmpty) explicitEmptySourceIds.add(ref.canonicalSourceId);
     if (built.inlineCodeOnly) inlineCodeOnlySourceIds.add(ref.canonicalSourceId);
+    if (built.metadataOnly) metadataOnlySourceIds.add(ref.canonicalSourceId);
     assertProjectionIsolation(projection, { forbidden: canonicalIds });
     sections.push(projection);
   }
-  return { idByToken, canonicalIds, sections, explicitEmptySourceIds, inlineCodeOnlySourceIds, metadataOnlyCount };
+  return { idByToken, canonicalIds, sections, explicitEmptySourceIds, inlineCodeOnlySourceIds, metadataOnlySourceIds, metadataOnlyCount };
 }
 
 function resolveGroupIdentity(canonicalGroupIdentityResolver, groupId) {
@@ -333,12 +335,15 @@ function resolveGroupIdentity(canonicalGroupIdentityResolver, groupId) {
   return canonicalGroupIdentity;
 }
 
-function assertCitable(canonicalSourceId, { explicitEmptySourceIds, inlineCodeOnlySourceIds }, what) {
+function assertCitable(canonicalSourceId, { explicitEmptySourceIds, inlineCodeOnlySourceIds, metadataOnlySourceIds }, what) {
   if (explicitEmptySourceIds.has(canonicalSourceId)) {
     throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, `explicit empty canonical source cannot ${what} — fail closed`);
   }
   if (inlineCodeOnlySourceIds.has(canonicalSourceId)) {
     throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, `inline-code-only source cannot ${what} — fail closed`);
+  }
+  if (metadataOnlySourceIds.has(canonicalSourceId)) {
+    throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, `metadata-only source cannot ${what} — fail closed`);
   }
 }
 
@@ -407,11 +412,12 @@ export function partitionIntoBatches(sections, { maxSources = DEFAULT_MAX_BATCH_
   let chars = 0;
   sections.forEach((section, index) => {
     const size = String(section).length;
-    if (current.length > 0 && (current.length >= maxSources || chars + size > maxChars)) {
+    if (current.length > 0 && (current.length >= maxSources || chars + 1 + size > maxChars)) {
       batches.push(current);
       current = [];
       chars = 0;
     }
+    if (current.length) chars += 1; // newline in the model-visible projection
     current.push(index);
     chars += size;
   });
@@ -436,7 +442,7 @@ export function normalizeAnalysisOptions(options = {}) {
 function rejectUnexpectedKeys(object, allowed, where) {
   for (const key of Object.keys(object)) {
     if (!allowed.includes(key)) {
-      throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, `${where} has unexpected key '${key}'`);
+      throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, `${where} has unexpected key`);
     }
   }
 }
@@ -458,7 +464,7 @@ function validKind(kind, where) {
 /** A batch token reference → canonicalSourceId; only tokens of THIS batch are citable. */
 function batchSource(tokenRef, batchTokens, idByToken, where) {
   if (!isNonEmptyString(tokenRef) || !idByToken.has(tokenRef)) {
-    throw new SeamCError(SEAM_C_MODEL_OWNED_IDENTITY, `${where} references unknown token '${String(tokenRef).slice(0, 24)}'`);
+    throw new SeamCError(SEAM_C_MODEL_OWNED_IDENTITY, `${where} references unknown token`);
   }
   if (!batchTokens.has(tokenRef)) {
     throw new SeamCError(SEAM_C_MODEL_OWNED_IDENTITY, `${where} references token '${tokenRef}' from another batch`);
@@ -473,7 +479,7 @@ function validateBatchOutput(output, { batchNo, batchTokens, idByToken, citable,
   }
   assertNoIdentityKeys(output);
   rejectUnexpectedKeys(output, ['claims', 'expertEvidenceRichTokens'], where);
-  const items = output.claims ?? [];
+  const items = output.claims;
   if (!Array.isArray(items)) throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, `${where} claims must be an array`);
   if (items.length > MAX_BATCH_CLAIMS) {
     throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, `${where} has too many claims (${items.length} > ${MAX_BATCH_CLAIMS})`);
@@ -495,7 +501,7 @@ function validateBatchOutput(output, { batchNo, batchTokens, idByToken, citable,
     });
     return { id: `b${batchNo}-${j + 1}`, kind, statement, sourceIds };
   });
-  const expertTokens = output.expertEvidenceRichTokens ?? [];
+  const expertTokens = output.expertEvidenceRichTokens === undefined ? [] : output.expertEvidenceRichTokens;
   if (!Array.isArray(expertTokens)) {
     throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, `${where} expertEvidenceRichTokens must be an array`);
   }
@@ -529,7 +535,7 @@ function validateMergeOutput(output, batchClaims, maxStatementChars) {
     }
     const members = item.memberIds.map((id) => {
       if (!byId.has(id)) {
-        throw new SeamCError(SEAM_C_MODEL_OWNED_IDENTITY, `${at} references unknown claim id '${String(id).slice(0, 24)}'`);
+        throw new SeamCError(SEAM_C_MODEL_OWNED_IDENTITY, `${at} references unknown claim id`);
       }
       if (seen.has(id)) {
         throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, `${where} is not a partition: claim ${id} appears twice`);
@@ -744,9 +750,10 @@ export async function extractPerGroupClaims({
     throw new SeamCError(SEAM_C_RUNTIME_UNAVAILABLE, 'sourceContentLoader (controller-owned IO) unavailable — fail closed');
   }
 
-  const { idByToken, canonicalIds, sections, explicitEmptySourceIds, inlineCodeOnlySourceIds } = await projectGroupSources({
+  const projected = await projectGroupSources({
     group, groupId, sourceContentLoader,
   });
+  const { idByToken, canonicalIds, sections } = projected;
   const groupProjection = sections.join('\n');
 
   let output;
@@ -771,12 +778,7 @@ export async function extractPerGroupClaims({
   for (const kind of CLAIM_KINDS) {
     const mapped = validateClaimItems(output[kind] ?? [], kind, idByToken, maxStatementChars);
     claims[kind] = mapped.map(({ canonicalSourceId, statement }) => {
-      if (explicitEmptySourceIds.has(canonicalSourceId)) {
-        throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, 'explicit empty canonical source cannot support a claim — fail closed');
-      }
-      if (inlineCodeOnlySourceIds.has(canonicalSourceId)) {
-        throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, 'inline-code-only source cannot support a claim — fail closed');
-      }
+      assertCitable(canonicalSourceId, projected, 'support a claim');
       claimSeq += 1;
       return {
         claimId: `c-${groupId}-${String(claimSeq).padStart(3, '0')}`,
@@ -798,12 +800,7 @@ export async function extractPerGroupClaims({
       throw new SeamCError(SEAM_C_MODEL_OWNED_IDENTITY, 'runtime output references an unknown expert token — identity-ownership attempt');
     }
     const canonicalSourceId = idByToken.get(tokenRef);
-    if (explicitEmptySourceIds.has(canonicalSourceId)) {
-      throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, 'explicit empty canonical source cannot be evidence-rich — fail closed');
-    }
-    if (inlineCodeOnlySourceIds.has(canonicalSourceId)) {
-      throw new SeamCError(SEAM_C_MODEL_OUTPUT_INVALID, 'inline-code-only source cannot be evidence-rich — fail closed');
-    }
+    assertCitable(canonicalSourceId, projected, 'be evidence-rich');
     return canonicalSourceId;
   });
 

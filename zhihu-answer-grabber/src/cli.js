@@ -447,7 +447,7 @@ async function main() {
       const context = await openProfile({ login: true });
       await closeProfile(context);
       if (json) emitJson({ schemaVersion: 1, ok: true, command: 'login', source: 'browser' });
-      else log('✓ 知乎登录状态已在本机专用浏览器保存，可用于抓取。搜索仍需独立的开放平台授权。');
+      else log('✓ 知乎登录状态已在本机专用浏览器保存。官方开放平台搜索需要独立授权。');
     } else if (cmd === 'grab') {
       if (!arg1) throw invalidInput('grab 需要一个参数：问题链接或 ID');
       const qid = parseQuestionId(arg1); // 静态校验先于凭据检查（P1-2）

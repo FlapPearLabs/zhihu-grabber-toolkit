@@ -427,6 +427,7 @@ export function deriveLegacyView({ families = [], unresolved = [] } = {}) {
 export async function produceCrossSourceSynthesis({
   seamCArtifact,
   runtime = null,
+  compactSynthesis = false,
   coverageState = null,
   priorSynthesis = null,
   workDir = null, // eslint-disable-line no-unused-vars — reserved, no IO by design
@@ -537,7 +538,7 @@ export async function produceCrossSourceSynthesis({
   for (let attempt = 1; attempt <= SYNTHESIS_MAX_ATTEMPTS; attempt += 1) {
     let runtimeResult;
     try {
-      runtimeResult = await runtime.synthesize({ claims: runtimeClaims });
+      runtimeResult = await runtime.synthesize({ claims: runtimeClaims, ...(compactSynthesis ? { compact: true } : {}) });
     } catch {
       return { ok: false, code: ERROR_RUNTIME_UNAVAILABLE, rejectedProposals };
     }

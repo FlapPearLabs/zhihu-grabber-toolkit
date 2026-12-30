@@ -366,7 +366,7 @@ export function renderReportMarkdown(model) {
   if (model.answerLimit) {
     const { max, excluded } = model.answerLimit;
     lines.push(excluded.length
-      ? `> 回答数超过 ${max} 条的问题没有纳入分析（一次模型调用装不下）：${excluded.map((e) => `[问题 ${e.questionId}](${questionUrl(e.questionId)})（${e.answerCount} 条回答）`).join('、')}。`
+      ? `> 回答数超过 ${max} 条的问题没有纳入分析（按本次回答数上限过滤）：${excluded.map((e) => `[问题 ${e.questionId}](${questionUrl(e.questionId)})（${e.answerCount} 条回答）`).join('、')}。`
       : `> 回答数上限 ${max} 条，没有问题因此被排除。`, '');
   }
 

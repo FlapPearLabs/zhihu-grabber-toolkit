@@ -14,6 +14,7 @@ DEEPSEEK_API_KEY
 out/
 collections/
 work/
+.chunked-checkpoints/
 *.digest
 digest*.txt
 batch*.txt

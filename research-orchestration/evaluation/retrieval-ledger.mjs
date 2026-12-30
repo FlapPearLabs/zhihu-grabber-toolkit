@@ -121,6 +121,7 @@ export function buildRetrievalLedger({ pool, decision = null, groupState = null,
     const an = analysis?.get(qid) ?? null;
     const capture = g ? {
       stage: g.stage ?? null,
+      captured: g.captured === true || g.verified === true || g.stage === 'verified',
       failed: g.failed === true,
       failureCode: g.failure?.code ?? null,
       capturedAnswerCount: Number.isFinite(g.capturedAnswerCount) ? g.capturedAnswerCount : null,
@@ -170,7 +171,7 @@ export function buildRetrievalLedger({ pool, decision = null, groupState = null,
   const summary = {
     candidates: candidates.length,
     selected: selected.length,
-    captured: selected.filter((c) => c.capture && !c.capture.failed).length,
+    captured: selected.filter((c) => c.capture?.captured && !c.capture.failed).length,
     captureFailed: selected.filter((c) => c.capture?.failed).length,
     analyzed: candidates.filter((c) => c.analysis).length,
     cited: candidates.filter((c) => c.terminal === 'CITED').length,
@@ -304,9 +305,10 @@ function main(argv) {
     console.log(lines.join('\n'));
     return 0;
   } catch (err) {
-    const code = typeof err?.code === 'string' ? err.code : 'LEDGER_FAILED';
-    if (o.json) console.log(JSON.stringify({ ok: false, error: { code, message: String(err?.message ?? err) } }));
-    else console.error(`retrieval-ledger: ${code}: ${err?.message ?? err}`);
+    const code = /^[A-Z][A-Z0-9_]{0,64}$/.test(err?.code) ? err.code : 'LEDGER_FAILED';
+    const message = '无法生成检索台账，请检查输入产物与目录权限';
+    if (o.json) console.log(JSON.stringify({ ok: false, error: { code, message } }));
+    else console.error(`retrieval-ledger: ${code}: ${message}`);
     return 1;
   }
 }

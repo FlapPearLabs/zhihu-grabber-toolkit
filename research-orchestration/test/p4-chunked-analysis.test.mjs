@@ -104,14 +104,15 @@ const readJson = (workDir, rel) => JSON.parse(fs.readFileSync(path.join(workDir,
 
 test('CH1: batches respect source and character budgets, keep order, isolate oversized sources', () => {
   const s = (n) => 'x'.repeat(n);
-  assert.deepEqual(partitionIntoBatches([s(10), s(10), s(25), s(5)], { maxSources: 2, maxChars: 20 }), [[0, 1], [2], [3]]);
+  assert.deepEqual(partitionIntoBatches([s(10), s(10), s(25), s(5)], { maxSources: 2, maxChars: 20 }), [[0], [1], [2], [3]]);
+  assert.deepEqual(partitionIntoBatches([s(10), s(10), s(25), s(5)], { maxSources: 2, maxChars: 21 }), [[0, 1], [2], [3]]);
   assert.deepEqual(partitionIntoBatches([s(1), s(1), s(1), s(1), s(1)], { maxSources: 2, maxChars: 1000 }), [[0, 1], [2, 3], [4]]);
   assert.deepEqual(partitionIntoBatches([s(30), s(1)], { maxSources: 10, maxChars: 20 }), [[0], [1]]);
   assert.deepEqual(partitionIntoBatches([], { maxSources: 2, maxChars: 20 }), []);
   const many = Array.from({ length: 97 }, (_, i) => s(1 + (i % 7)));
   const batches = partitionIntoBatches(many, { maxSources: 10, maxChars: 30 });
   assert.deepEqual(batches.flat(), many.map((_, i) => i), 'every source exactly once, in order');
-  assert.ok(batches.every((b) => b.length <= 10 && b.reduce((n, i) => n + many[i].length, 0) <= 30));
+  assert.ok(batches.every((b) => b.length <= 10 && b.map(i => many[i]).join('\n').length <= 30));
 });
 
 test('CH2: chunked run — batch calls, merge only when needed, multi-source claims, full coverage', async () => {
@@ -245,6 +246,8 @@ test('a previous window cannot name a claim in the final merge', async () => {
 
 test('CH4: untrusted batch and merge output is validated and fails closed', async () => {
   const cases = [
+    ['absent claims', { batchHook: () => ({}) }, /claims must be an array/],
+    ['null claims', { batchHook: () => ({ claims: null }) }, /claims must be an array/],
     ['token from another batch', { batchHook: (o, { tokens }) => (tokens.includes('1') ? o : { ...o, claims: [{ kind: 'main', statement: 'x', tokenRefs: ['1'] }] }) }, /another batch/],
     ['invented token', { batchHook: (o) => ({ ...o, claims: [{ kind: 'main', statement: 'x', tokenRefs: ['999'] }] }) }, /unknown token/],
     ['empty tokenRefs', { batchHook: (o) => ({ ...o, claims: [{ kind: 'main', statement: 'x', tokenRefs: [] }] }) }, /tokenRefs/],
@@ -363,6 +366,10 @@ test('CH8: projection precedes every batch call; text-less sources cannot back c
   ]) {
     await assert.rejects(() => extractPerGroupClaimsChunked({ ...base, runtime: runtimeCiting(pick).runtime, sourceContentLoader: loader }),
       (e) => e.code === 'SEAM_C_MODEL_OUTPUT_INVALID' && /inline-code-only/.test(e.message));
+    await assert.rejects(() => extractPerGroupClaimsChunked({
+      ...base, runtime: runtimeCiting(pick).runtime,
+      sourceContentLoader: (ref, id) => id === '23456789-a-102' ? '<p></p>' : loader(ref, id),
+    }), e => e.code === 'SEAM_C_MODEL_OUTPUT_INVALID' && /metadata-only/.test(e.message));
   }
   // The same group without that citation completes with full accounting.
   const ok = await extractPerGroupClaimsChunked({
@@ -375,6 +382,23 @@ test('CH8: projection precedes every batch call; text-less sources cannot back c
   assert.deepEqual(ok.claims.main.map((c) => c.sourceRefs), [['23456789-a-101'], ['23456789-a-103']], 'a repeated token cites its source once');
   assert.deepEqual(ok.claims.main.map((c) => c.authorRefs), [[null], [null]], 'no resolver → authors disclosed as null');
   assert.deepEqual(ok.analyzedSourceIds, ['23456789-a-101', '23456789-a-102', '23456789-a-103']);
+});
+
+test('rejection diagnostics do not echo model-supplied field names or identifiers', async () => {
+  const marker = 'PRIVATE_MODEL_CANARY';
+  for (const mutate of [
+    () => ({ claims: [], [marker]: [] }),
+    () => ({ [marker]: { claimId: marker } }),
+    () => ({ claims: [{ kind: 'main', statement: '观点', tokenRefs: [marker] }] }),
+  ]) {
+    const { runtime, calls } = chunkedRuntime({ batchHook: mutate });
+    const { out, workDir } = await composeChunked(runtime);
+    assert.equal(out.ok, false);
+    assert.equal(calls.analyzeBatch, 2);
+    const log = fs.readFileSync(path.join(workDir, 'events.jsonl'), 'utf8');
+    assert.match(log, /model_output_rejected/);
+    assert.equal((log + JSON.stringify(out)).includes(marker), false);
+  }
 });
 
 test('CH9: one re-ask after a contract-violating output; disclosed; a second violation fails closed', async () => {

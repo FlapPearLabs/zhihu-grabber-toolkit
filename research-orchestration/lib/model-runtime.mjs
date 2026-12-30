@@ -45,6 +45,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveDeepSeekCredential } from '../../corpus-anthology/lib/deepseek-tool-less.mjs';
 import { CLAIMS_SYSTEM_PROMPT, MAP_CLAIMS_SYSTEM_PROMPT, MERGE_CLAIMS_SYSTEM_PROMPT, SYNTHESIS_SYSTEM_PROMPT } from './research-prompts.mjs';
+import { COMPACT_SYNTHESIS_PROMPT, compactSynthesis } from './compact-synthesis.mjs';
 
 export const DEFAULT_MODEL_SPEC = 'deepseek/deepseek-v4-pro';
 export const MODEL_API_KEY_ENV = 'RESEARCH_MODEL_API_KEY';
@@ -703,7 +704,13 @@ export async function createModelRuntime({
       return complete({ system: MERGE_CLAIMS_SYSTEM_PROMPT, user: JSON.stringify({ claims }), maxTokens: LARGE_OUTPUT_MAX_TOKENS, label: 'merge' }, parseJsonObject);
     },
     /** T14 seam: proposition families over aggregated claims (T14 validates). */
-    synthesize({ claims }) {
+    async synthesize({ claims, compact = false }) {
+      if (compact) {
+        const wire = compactSynthesis(claims);
+        const response = await complete({ system: COMPACT_SYNTHESIS_PROMPT, user: wire.user,
+          maxTokens: LARGE_OUTPUT_MAX_TOKENS, label: 'synthesize' }, parseJsonObject);
+        return wire.expand(response);
+      }
       return complete({ system: SYNTHESIS_SYSTEM_PROMPT, user: JSON.stringify({ claims }), maxTokens: LARGE_OUTPUT_MAX_TOKENS, label: 'synthesize' }, parseJsonObject);
     },
   };

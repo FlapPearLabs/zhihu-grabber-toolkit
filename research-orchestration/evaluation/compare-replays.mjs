@@ -21,6 +21,7 @@ function arm(workDir, mode) {
   const events = readEvents(workDir);
   if (events.findLast(e => e.event === 'per_group_analysis_complete')?.analysisMode !== mode) return null;
   const metrics = computeMetrics(loadReportModel(workDir), { events });
+  const resumed = info.checkpoints?.reused > 0;
   const scores = path.join(workDir, EVAL_DIR, HUMAN_SCORES_FILENAME);
   const human = fs.existsSync(scores) ? JSON.parse(fs.readFileSync(scores, 'utf8')) : null;
   const identity = {
@@ -36,9 +37,11 @@ function arm(workDir, mode) {
     summary: {
       analyzed: metrics.analysis.analyzedCount, cited: metrics.citations.cited,
       citationCoverage: metrics.citations.coverage, multiSource: metrics.claims.multiSource,
-      calls: metrics.cost.calls, inputTokens: metrics.cost.tokensComplete ? metrics.cost.inputTokens : null,
-      outputTokens: metrics.cost.tokensComplete ? metrics.cost.outputTokens : null,
-      elapsedMs: metrics.time.composeMs,
+      costScope: resumed ? 'resumed_partial' : 'single_process',
+      calls: resumed ? null : metrics.cost.calls,
+      inputTokens: !resumed && metrics.cost.tokensComplete ? metrics.cost.inputTokens : null,
+      outputTokens: !resumed && metrics.cost.tokensComplete ? metrics.cost.outputTokens : null,
+      elapsedMs: resumed ? null : metrics.time.composeMs,
     },
   };
 }

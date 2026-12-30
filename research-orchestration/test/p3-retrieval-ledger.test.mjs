@@ -194,5 +194,13 @@ test('L5: the CLI handles incomplete runs, refuses a run without a pool, and has
   assert.equal(missing.status, 1);
   assert.equal(JSON.parse(missing.stdout).error.code, 'LEDGER_INPUT_MISSING');
   assert.equal(run([]).status, 2);
-  assert.ok(LedgerError);
+  assert.throws(() => buildRetrievalLedger({ pool: {} }),
+    e => e instanceof LedgerError && e.code === 'LEDGER_INPUT_INVALID');
+  assert.doesNotMatch(missing.stdout + missing.stderr, /p3-ledger-empty-/);
+});
+
+test('pending capture is not counted as a completed capture', () => {
+  const a = artifacts();
+  a.groupState.groups['2'] = { groupId: '2', questionId: '2', stage: 'pending', failed: false, captured: false };
+  assert.equal(buildRetrievalLedger(a).summary.captured, 1);
 });

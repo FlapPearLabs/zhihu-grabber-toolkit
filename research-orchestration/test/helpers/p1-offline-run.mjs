@@ -92,6 +92,8 @@ export const captureAdapter = {
     fs.mkdirSync(dir, { recursive: true });
     const doc = DOCS[String(questionId)];
     fs.writeFileSync(path.join(dir, 'answers.json'), `${JSON.stringify(doc, null, 2)}\n`);
+    fs.writeFileSync(path.join(dir, 'answers.md'), doc.answers.map((_, i) => `## ${i + 1}. 合成回答\n`).join('\n'));
+    fs.writeFileSync(path.join(dir, '.progress.json'), JSON.stringify({ done: true }));
     return {
       ok: true,
       provider_id: 'zhihu-session-capture',

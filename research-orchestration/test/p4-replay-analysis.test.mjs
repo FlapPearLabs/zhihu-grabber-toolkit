@@ -129,6 +129,41 @@ test('request budget stops at the next unpaid window, survives a retry and exclu
   assert.doesNotMatch(JSON.stringify(failed.info), /PRIVATE_ERROR/);
 });
 
+test('compact synthesis restores all original claim IDs, re-asks on invalid partitions and excludes old process costs', async () => {
+  const baseline = await completedRun('p4-compact-base-');
+  const root = tmpDir('p4-compact-');
+  const common = { ...offline, model: 'local/test', operatorSelected: true, modelBaseUrl: 'http://127.0.0.1:8080/v1' };
+  const first = path.join(root, 'batches');
+  const map = fakeModelFetch(body => JSON.stringify({ claims: [{
+    kind: 'main', statement: '观点', tokenRefs: tokensOf(messagesOf(body).user),
+  }] }));
+  const start = await replayAnalysis(baseline, { ...common, outDir: first, maxRequests: 2, analysisMode: 'chunked', fetchImpl: map });
+  assert.equal(start.info.checkpoints.saved, 2);
+  const outDir = path.join(root, 'final');
+  const compact = fakeModelFetch((_body, { call }) => JSON.stringify({
+    families: [['问题', [1], [call === 1 ? 1 : 2]]], unresolved: [],
+  }));
+  const result = await replayAnalysis(baseline, { ...common, outDir, resumeFrom: first, maxRequests: 2,
+    analysisMode: 'chunked', compactSynthesis: true, fetchImpl: compact });
+  assert.equal(result.ok, true, JSON.stringify(result.info));
+  assert.equal(result.info.checkpoints.reused, 2);
+  assert.equal(compact.calls.length, 2);
+  const { user } = messagesOf(compact.calls[0].body);
+  assert.deepEqual(JSON.parse(user).claims, [[1, 1, 'main', '观点'], [2, 2, 'main', '观点']]);
+  const family = readJson(outDir, 'cross-source-synthesis.json').synthesis.families[0];
+  const claims = readJson(outDir, 'per-group-claims.json').groupRepresentations.map(g => g.claims.main[0]);
+  assert.equal(family.anchor.sourceClaimId, claims[0].claimId);
+  assert.equal(family.relationStatus, 'CONFLICTING');
+  assert.deepEqual(family.sourceClaims.map(c => c.sourceClaimId).sort(), claims.map(c => c.claimId).sort());
+  const single = path.join(root, 'single');
+  assert.equal((await replayAnalysis(baseline, { ...offline, outDir: single, runtime: runtime() })).ok, true);
+  const compare = spawnSync(process.execPath, [path.join(path.dirname(CLI), 'compare-replays.mjs'), single, outDir],
+    { encoding: 'utf8', timeout: 30_000 });
+  // Different models are never a fair pair, even with matching answers.
+  assert.equal(compare.status, 1);
+  assert.equal(JSON.parse(compare.stdout).error, 'INPUT_MISMATCH');
+});
+
 test('resume verified batches and merge across two interruptions; charge only new calls', async () => {
   const baseline = await completedRun('p4-resume-base-');
   const root = tmpDir('p4-resume-');
@@ -249,6 +284,10 @@ test('resume refuses changed inputs, runtime, endpoint, corrupt or invalid refer
   record.checksum = sha256(JSON.stringify([record.binding, record.output]));
   writeJson(first, file, record);
   assert.match((await attempt('invalid')).info.outcome.details, /unknown token/);
+  record.output = {};
+  record.checksum = sha256(JSON.stringify([record.binding, record.output]));
+  writeJson(first, file, record);
+  assert.match((await attempt('missing-claims')).info.outcome.details, /claims must be an array/);
   await assert.rejects(attempt('missing', { resumeFrom: baseline }), /No chunked checkpoints/);
   await assert.rejects(attempt('wrong-mode', { analysisMode: 'single' }), e => e.code === 'USAGE');
   assert.equal(calls, 0);
@@ -376,6 +415,57 @@ test('split a truncated batch without repeating the full input; restore the spli
   assert.deepEqual(again.info.usage.map(u => u.label), ['synthesize']);
 });
 
+test('a budget stop just after a split does not split its first child twice', async () => {
+  const baseline = await completedRun('p4-split-base-');
+  const root = tmpDir('p4-split-');
+  const options = { ...offline, analysisMode: 'chunked', splitTruncated: true, maxRequests: 1,
+    model: 'local/test', operatorSelected: true, modelBaseUrl: 'http://127.0.0.1:8080/v1' };
+  const first = path.join(root, 'first');
+  const failed = await replayAnalysis(baseline, {
+    ...options, outDir: first, fetchImpl: fakeModelFetch({ finish: 'length' }),
+  });
+  assert.equal(failed.info.outcome.code, 'request_budget_exhausted');
+  assert.equal(failed.info.checkpoints.splits, 1);
+  const observed = [];
+  const resumed = await replayAnalysis(baseline, {
+    ...options, resumeFrom: first, outDir: path.join(root, 'resumed'),
+    fetchImpl: fakeModelFetch(body => {
+      observed.push(tokensOf(messagesOf(body).user));
+      return '{"claims":[]}';
+    }),
+  });
+  assert.deepEqual(observed, [['1', '2']]);
+  assert.equal(resumed.info.checkpoints.splits, 1);
+  assert.equal(resumed.info.checkpoints.saved, 1);
+});
+
+test('replay rejects corruption markers and absent or changed coverage before any paid call', async () => {
+  const baseline = await completedRun('p4-bad-input-');
+  const root = tmpDir('p4-replay-');
+  const fetchImpl = fakeModelFetch('{}');
+  const attempt = name => replayAnalysis(baseline, { ...offline, outDir: path.join(root, name),
+    model: 'local/test', modelBaseUrl: 'http://127.0.0.1:8080/v1', operatorSelected: true, fetchImpl });
+  const marker = path.join(baseline, 'zhihu/100/answers.json.corrupt-1');
+  fs.writeFileSync(marker, 'fixture');
+  await assert.rejects(attempt('marker'), e => e.code === 'CAPTURE_INVALID');
+  fs.unlinkSync(marker);
+  const coverage = path.join(baseline, 'coverage-state.json');
+  fs.appendFileSync(coverage, ' ');
+  await assert.rejects(attempt('changed'), e => e.code === 'BASELINE_INCOMPLETE');
+  fs.unlinkSync(coverage);
+  await assert.rejects(attempt('absent'), e => e.code === 'BASELINE_INCOMPLETE');
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('filesystem diagnostics do not expose the output path', () => {
+  const file = path.join(tmpDir('p4-bad-file-'), 'PRIVATE_PATH_CANARY');
+  fs.writeFileSync(file, '');
+  const result = spawnSync(process.execPath, [CLI, 'unused', '--out', file, '--json'], { encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.equal(JSON.parse(result.stdout).ok, false);
+  assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_PATH_CANARY/);
+});
+
 test('paired CLI compares two faithful arms and refuses changed source data', async () => {
   const baseline = await completedRun('p4-compare-base-');
   const root = tmpDir('p4-compare-');
@@ -393,6 +483,19 @@ test('paired CLI compares two faithful arms and refuses changed source data', as
   assert.equal(pair.chunked.multiSource, 2);
   assert.equal(pair.single.calls, null);
   assert.equal(pair.chunked.quality, null);
+  const resumed = path.join(root, 'resumed');
+  const restored = await replayAnalysis(baseline, {
+    ...offline, outDir: resumed, analysisMode: 'chunked', resumeFrom: chunked, runtime: chunkedRuntime(),
+  });
+  assert.equal(restored.info.checkpoints.reused, 2);
+  const fromCheckpoint = spawnSync(process.execPath, [
+    path.join(path.dirname(CLI), 'compare-replays.mjs'), single, resumed,
+  ], { encoding: 'utf8', timeout: 30_000 });
+  assert.equal(fromCheckpoint.status, 0);
+  const partial = JSON.parse(fromCheckpoint.stdout).chunked;
+  assert.equal(partial.costScope, 'resumed_partial');
+  assert.equal(partial.calls, null);
+  assert.equal(partial.elapsedMs, null);
   fs.appendFileSync(path.join(chunked, 'zhihu', '100', 'answers.json'), ' ');
   const changed = compare();
   assert.equal(changed.status, 1);

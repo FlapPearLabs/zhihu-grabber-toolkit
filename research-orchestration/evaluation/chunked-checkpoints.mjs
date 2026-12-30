@@ -60,8 +60,18 @@ function publish(dir, index, record) {
 
 const splitRecord = record => record?.output === 'split-batch';
 
-export function createChunkedCheckpoints({ baseline, out, resumeFrom, splitTruncated, lastTruncated }) {
+export function createChunkedCheckpoints({ baseline, out, resumeFrom, splitTruncated }) {
   const prior = resumeFrom === null ? [] : loadPrefix(resumeFrom);
+  // The last paid call may have already created a split before a budget stop
+  // prevented its first child. A committed marker always wins over usage.
+  let pendingSplit = false;
+  if (splitTruncated && prior.length && !splitRecord(prior.at(-1))) {
+    const receipt = path.join(resumeFrom, 'replay-info.json');
+    if (fs.existsSync(receipt)) {
+      const last = JSON.parse(fs.readFileSync(receipt, 'utf8')).usage?.at(-1);
+      pendingSplit = last?.label === 'analyze_batch' && last.failure === 'truncated';
+    }
+  }
   const dir = path.join(out, DIRECTORY);
   const stats = { available: prior.filter(r => !splitRecord(r)).length, reused: 0, saved: 0 };
   const baselineKey = baselineIdentity(baseline);
@@ -84,7 +94,7 @@ export function createChunkedCheckpoints({ baseline, out, resumeFrom, splitTrunc
           if (splitRecord(old) && stage !== 'analyze_batch') throw new Error('Invalid merge split marker');
           return {
             previous: old?.output,
-            split: splitRecord(old) || (splitTruncated && lastTruncated && position === prior.length && stage === 'analyze_batch'),
+            split: splitRecord(old) || (pendingSplit && position === prior.length && stage === 'analyze_batch'),
             splitOnLength: splitTruncated && !old,
             commit(output) {
               if (!assertArtifactSafe(output).ok) throw new Error('Unsafe chunked checkpoint output');

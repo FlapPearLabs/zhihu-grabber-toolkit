@@ -196,10 +196,11 @@ test('S3: malformed gold sets fail with a coded error', () => {
     ['not json', '{', 'GOLD_INVALID_JSON'],
     ['wrong type', { ...GOLD, type: 'x' }, 'GOLD_INVALID'],
     ['no viewpoints', { ...GOLD, viewpoints: [] }, 'GOLD_INVALID'],
-    ['bad stance', { ...GOLD, viewpoints: [{ id: 'v1', statement: 's', stance: 'maybe', weight: 1 }] }, 'GOLD_INVALID'],
-    ['bad weight', { ...GOLD, viewpoints: [{ id: 'v1', statement: 's', stance: 'supports', weight: 5 }] }, 'GOLD_INVALID'],
+    ['invalid id', { ...GOLD, viewpoints: [{ id: 'v1', statement: 's', stance: 'supports', weight: 1 }] }, 'GOLD_INVALID'],
+    ['bad stance', { ...GOLD, viewpoints: [{ id: 'v01', statement: 's', stance: 'maybe', weight: 1 }] }, 'GOLD_INVALID'],
+    ['bad weight', { ...GOLD, viewpoints: [{ id: 'v01', statement: 's', stance: 'supports', weight: 5 }] }, 'GOLD_INVALID'],
     ['duplicate id', { ...GOLD, viewpoints: [GOLD.viewpoints[0], GOLD.viewpoints[0]] }, 'GOLD_INVALID'],
-    ['empty statement', { ...GOLD, viewpoints: [{ id: 'v1', statement: ' ', stance: 'supports', weight: 1 }] }, 'GOLD_INVALID'],
+    ['empty statement', { ...GOLD, viewpoints: [{ id: 'v01', statement: ' ', stance: 'supports', weight: 1 }] }, 'GOLD_INVALID'],
     ['bad expected source', { ...GOLD, expectedSources: ['https://example.com/q/1'] }, 'GOLD_INVALID'],
   ];
   for (const [name, content, code] of bad) {
@@ -251,8 +252,10 @@ test('S4: the sheet is bound, deterministic, numeric-linked, HTML-free and safe 
       assert.doesNotMatch(s.excerpt, /alert\(1\)<\/script>|<script/i);
     }
   }
-  const allExcerpts = sheet.claimChecks.flatMap((c) => c.sources.map((s) => s.excerpt)).join('\n');
-  if (allExcerpts.includes('增删改查')) assert.doesNotMatch(allExcerpts, /alert\(1\)\s*#/, 'script bodies are dropped');
+  const all = buildScoringSheet({ ...loaded, workDir, gold, goldHash: hash, sampleSize: systemIds.size });
+  const hostile = all.claimChecks.flatMap(c => c.sources).find(s => s.url.endsWith(`/answer/${DOCS[100].answers[0].id}`));
+  assert.match(hostile.excerpt, /增删改查/);
+  assert.doesNotMatch(hostile.excerpt, /alert\(1\)\s*#|<script/i, 'script bodies are dropped');
 
   const md = renderScoringSheetMarkdown(sheet);
   assert.doesNotMatch(md, /<script|<img|\]\(javascript:/i);
@@ -345,5 +348,5 @@ test('S6: CLI writes metrics, the sheet and human scores; exit codes are stable'
   const missing = cli([incomplete, '--json']);
   assert.equal(missing.status, 1);
   assert.equal(JSON.parse(missing.stdout).error.code, 'REPORT_INPUT_MISSING');
-  assert.ok(DOCS);
+  assert.doesNotMatch(missing.stdout + missing.stderr, /p3-empty-/);
 });

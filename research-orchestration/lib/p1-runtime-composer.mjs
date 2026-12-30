@@ -970,7 +970,11 @@ export function stagingKeysAnchoredByCheckpoint() {
 }
 
 function sanitizeMessage(message) {
-  return String(message ?? '').slice(0, 300);
+  const text = String(message ?? '');
+  if (/(?:[A-Za-z]:[\\/]|(?:^|\s)['"]?\/[^/\s]|(?:^|\s)\\\\|(?:^|\b)(?:EACCES|EPERM|ENOTDIR|ENOENT|EEXIST):)/.test(text)) {
+    return 'local filesystem or input path rejected';
+  }
+  return text.slice(0, 300);
 }
 
 /**
@@ -1001,6 +1005,7 @@ export async function composeP1Research({
   analysisMode = 'single',
   analysisOptions = null,
   chunkedCheckpoints = null,
+  compactSynthesis = false,
   finalMergeLimit,
   batchMaxTokens,
   requestBudget = null,
@@ -1818,6 +1823,7 @@ export async function composeP1Research({
 
     const synthesis = await produceSynthesisWithCoverage({
       coverageState, seamCArtifact: analysis.seamCArtifact, runtime: effectiveRuntime, workDir, journal,
+      compactSynthesis,
     });
     coverageState = synthesis.coverageState;
     writeArtifact(workDir, SYNTHESIS_FILENAME, synthesis.synthesisArtifact);

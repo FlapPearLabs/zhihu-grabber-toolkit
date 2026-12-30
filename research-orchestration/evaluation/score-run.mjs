@@ -117,8 +117,9 @@ try {
     printHuman(out);
   }
 } catch (err) {
-  const code = typeof err?.code === 'string' ? err.code : 'SCORING_FAILED';
-  if (opts.json) console.log(JSON.stringify({ ok: false, error: { code, message: String(err?.message ?? err) } }));
-  else console.error(`score-run: ${code}: ${err?.message ?? err}`);
+  const code = /^[A-Z][A-Z0-9_]{0,64}$/.test(err?.code) ? err.code : 'SCORING_FAILED';
+  const message = '无法完成评分，请检查报告、评分表与目录权限';
+  if (opts.json) console.log(JSON.stringify({ ok: false, error: { code, message } }));
+  else console.error(`score-run: ${code}: ${message}`);
   process.exit(1);
 }

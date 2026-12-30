@@ -113,7 +113,7 @@ node research-orchestration/evaluation/replay-analysis.mjs <基线运行目录> 
 重放会自查，结果写在新目录的 `replay-info.json`：
 
 - 选中的问题必须与基线相同；
-- 入选的回答集合必须与基线相同（基线没走到语料阶段时记为无可比）；
+- 基线必须有内容与记录一致的覆盖文件及非空的入选回答集合；重放入选集合必须与之相同；
 - 不能出现录制里没有的检索。
 
 任何一项不满足，退出码为 1，`fidelity.ok` 为 false。唯一的已知偏差也记录在里面：如果抓取到的问题标题为空，基线当时用检索结果标题做 embedding，重放会把同一个标题（去掉「 - 知乎」）写进复制的 `answers.json`，并在 `titleFilledFromSearch` 里列出。
@@ -140,6 +140,8 @@ node research-orchestration/evaluation/replay-analysis.mjs work/base --analysis 
 
 若 8 轮缩减均有进展但仍超过 48 条，续跑可显式加 `--final-merge-limit 64`（可选 48–64）。只允许在第 8 轮之后对剩余观点做一次完整的全组归并，前面每个窗口仍最多 48 条。超过所选上限、没有进展、遗漏或重复观点都不能当成有效结果；保留该参数才能再次回放较大的最终窗口。
 
+如果 `synthesize` 输出截断，续跑可加 `--compact-synthesis`。它只把跨题综合请求中的观点和题组 ID 映射为本次请求内的短序号，保留全部观点与原文。响应必须给出支持、反对和未归并的完整划分；展开后仍走同一个校验器，缺失或重复都不接受。对照器遇到复用断点的报告会标记 `costScope: resumed_partial`，并将整臂费用相关统计和耗时留空，不把最后一次调用当成全程。
+
 `replay-info.json` 中 `checkpoints.available` 是旧目录中可读取的记录数，`reused` 是已验证复用数，`saved` 包含复用及本次新完成的记录。`usage` 只统计本次实际尝试，跨进程总费用需合并各次记录。若断点损坏或身份不符，程序会拒绝继续，不会默默切换成全量付费重算。断点含观点和引用编号，按私有研究材料保管；摘要校验用于发现意外损坏，不要从不可信目录加载断点。
 
 ### 对照同一基线的两种分析
@@ -154,7 +156,7 @@ node research-orchestration/evaluation/replay-analysis.mjs work/base --out work/
 node research-orchestration/evaluation/compare-replays.mjs work/single work/chunked
 ```
 
-比较命令检查两次重放的基线、研究计划、运行身份、已选来源集合、每组回答内容及完整产物。基线没有可比语料、重放不忠实或文件失效时返回非零。相同主题不一定是同一份报告；评分表绑定具体分析结果，旧表不能跨模式或跨结果复用。
+重放在复制之前会原地检查每组捕获，含 `.corrupt-*` 残留。比较命令检查两次重放的基线、研究计划、运行身份、已选来源集合、每组回答内容及完整产物。基线没有可比语料、重放不忠实或文件失效时返回非零。相同主题不一定是同一份报告；评分表绑定具体分析结果，旧表不能跨模式或跨结果复用。
 
 对两个目录分别执行 `score-run.mjs --gold`、人工填写后执行 `--sheet`，再重新比较。只有使用同一已审阅黄金集且人工评分匹配本次分析时，才列出 `quality`。`null` 代表缺少证据，不是零分。用量不完整时不计算完整 token 数或推断费用。
 

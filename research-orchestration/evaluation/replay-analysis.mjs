@@ -49,6 +49,8 @@ import { BATCH_MAX_TOKENS, LARGE_OUTPUT_MAX_TOKENS, parseModelSpec, validateBase
 import { deliverReport } from '../lib/report.mjs';
 import { createChunkedCheckpoints } from './chunked-checkpoints.mjs';
 import { MAX_FINAL_MERGE_CLAIMS, MAX_MERGE_CLAIMS } from '../lib/per-group-claim-extraction.mjs';
+import { readCaptures } from '../lib/local-captures.mjs';
+import { sha256File } from '../lib/state.mjs';
 
 export const REPLAY_INFO_FILENAME = 'replay-info.json';
 const POOL_REL = path.join('retrieval-rounds', 'accumulated-pool.json');
@@ -56,8 +58,6 @@ const DECISION_FILE = 'source-group-selection-decision.json';
 const STATE_FILE = 'orchestration-state.json';
 const COVERAGE_FILE = 'coverage-state.json';
 const CAPTURE_PROVIDER = 'zhihu-session-capture';
-/** What the grabber writes per question; the verify step checks all three. handoff.json is regenerated. */
-const CAPTURE_FILES = ['answers.json', 'answers.md', '.progress.json'];
 
 export class ReplayError extends Error {
   constructor(code, message) {
@@ -88,25 +88,24 @@ export function loadBaseline(baselineDir) {
   const decision = readJson(path.join(dir, DECISION_FILE), 'baseline selection decision');
   if (!Array.isArray(pool.channels) || !Array.isArray(pool.candidates)) throw new ReplayError('BASELINE_INCOMPLETE', 'baseline pool has no channels/candidates');
   if (decision.verdict !== 'auto' || !Array.isArray(decision.selectedGroups)) {
-    throw new ReplayError('BASELINE_INCOMPLETE', `baseline selection is not final (verdict ${String(decision.verdict)})`);
+    throw new ReplayError('BASELINE_INCOMPLETE', 'baseline selection is not final');
   }
   const selectedGroupIds = decision.selectedGroups.map((g) => String(g.questionId));
-  const captures = new Map();
-  for (const qid of selectedGroupIds) {
-    const groupDir = path.join(dir, 'zhihu', qid);
-    if (!fs.existsSync(path.join(groupDir, 'answers.json'))) {
-      throw new ReplayError('BASELINE_INCOMPLETE', `baseline has no captured answers for selected group ${qid}`);
-    }
-    captures.set(qid, new Map(CAPTURE_FILES
-      .filter((name) => fs.existsSync(path.join(groupDir, name)))
-      .map((name) => [name, fs.readFileSync(path.join(groupDir, name))])));
+  if (!selectedGroupIds.length || selectedGroupIds.some(id => !/^[1-9]\d{0,19}$/.test(id)) ||
+      new Set(selectedGroupIds).size !== selectedGroupIds.length) {
+    throw new ReplayError('BASELINE_INCOMPLETE', 'invalid baseline question identities');
   }
-  let corpusSourceSet = null;
-  try {
-    const coverage = JSON.parse(fs.readFileSync(path.join(dir, COVERAGE_FILE), 'utf8'));
-    const set = coverage?.analysisCoverage?.selectedCorpusSourceSet;
-    if (Array.isArray(set) && set.length > 0) corpusSourceSet = [...set].sort();
-  } catch { /* a baseline that failed before the corpus stage has no corpus to compare */ }
+  const coverageFile = path.join(dir, COVERAGE_FILE);
+  const coverage = readJson(coverageFile, 'baseline coverage');
+  const set = coverage?.analysisCoverage?.selectedCorpusSourceSet;
+  if (!Array.isArray(set) || !set.length || set.some(ref => typeof ref !== 'string' || !ref) ||
+      new Set(set).size !== set.length || !state.hashes?.coverageState ||
+      sha256File(coverageFile) !== state.hashes.coverageState) {
+    throw new ReplayError('BASELINE_INCOMPLETE', 'baseline has no intact selected corpus');
+  }
+  const corpusSourceSet = [...set].sort();
+  const verified = readCaptures(path.join(dir, 'zhihu'), selectedGroupIds);
+  const captures = new Map([...verified].map(([id, capture]) => [id, capture.files]));
   return {
     dir,
     topic: state.topic,
@@ -230,6 +229,7 @@ export async function replayAnalysis(baselineDir, {
   resumeFrom = null,
   batchMaxTokens,
   splitTruncated = false,
+  compactSynthesis = false,
   maxRequests = null,
   finalMergeLimit,
   analysisMode = 'single',
@@ -267,11 +267,8 @@ export async function replayAnalysis(baselineDir, {
   const titleFills = [];
   const usage = [];
   const requestBudget = maxRequests === null ? null : { limit: maxRequests, used: 0, exhausted: false };
-  const previousInfo = splitTruncated && resumeFrom ? path.join(resumeFrom, REPLAY_INFO_FILENAME) : null;
-  const last = previousInfo && fs.existsSync(previousInfo) ? readJson(previousInfo, 'previous replay').usage?.at(-1) : null;
-  const lastTruncated = last?.label === 'analyze_batch' && last.failure === 'truncated';
   const chunkedCheckpoints = analysisMode === 'chunked'
-    ? createChunkedCheckpoints({ baseline, out, resumeFrom, splitTruncated, lastTruncated }) : null;
+    ? createChunkedCheckpoints({ baseline, out, resumeFrom, splitTruncated }) : null;
   const common = {
     topic: baseline.topic,
     workDir: out,
@@ -287,6 +284,7 @@ export async function replayAnalysis(baselineDir, {
     fetchImpl,
     usageSink: usage,
     chunkedCheckpoints,
+    compactSynthesis,
     finalMergeLimit,
     batchMaxTokens,
     requestBudget,
@@ -318,12 +316,10 @@ export async function replayAnalysis(baselineDir, {
 
   const fidelity = {
     selectionMatches: selectedGroupIds !== null && sameSet(selectedGroupIds, baseline.selectedGroupIds),
-    // A baseline that failed before its corpus stage has nothing to compare against.
-    corpusMatches: baseline.corpusSourceSet === null ? null
-      : corpusSourceSet !== null && sameSet(corpusSourceSet, baseline.corpusSourceSet),
+    corpusMatches: corpusSourceSet !== null && sameSet(corpusSourceSet, baseline.corpusSourceSet),
     unrecordedSearches: misses,
   };
-  fidelity.ok = fidelity.selectionMatches && fidelity.corpusMatches !== false && misses.length === 0;
+  fidelity.ok = fidelity.selectionMatches && fidelity.corpusMatches && misses.length === 0;
 
   const { report, reportError } = result.ok ? deliverReport(out) : {};
   const info = {
@@ -333,6 +329,7 @@ export async function replayAnalysis(baselineDir, {
     analysisMode,
     clarified,
     ...(requestBudget ? { requestBudget } : {}),
+    ...(compactSynthesis ? { compactSynthesis: true } : {}),
     ...(chunkedCheckpoints ? { finalMergeLimit: finalMergeLimit ?? MAX_MERGE_CLAIMS } : {}),
     ...(chunkedCheckpoints ? { checkpoints: chunkedCheckpoints.stats, batchMaxTokens: batchMaxTokens ?? BATCH_MAX_TOKENS } : {}),
     titleFilledFromSearch: titleFills,
@@ -357,6 +354,7 @@ const USAGE = `用法：node research-orchestration/evaluation/replay-analysis.m
         [--resume-from <上次分批重放目录>] [--batch-max-tokens <提取输出上限>] [--split-truncated]
         [--max-requests <本进程模型请求上限，含重试>]
         [--final-merge-limit <仅8轮后的全组归并上限，默认48，最高64>]
+        [--compact-synthesis]
 
 用基线运行记录下的检索结果和回答重新跑一遍分析（不联网检索、不重新抓取），
 分批模式自动保存通过校验的批次和归并窗口。续跑仍需新的 --out，不改写旧目录。`;
@@ -377,6 +375,7 @@ function parseArgs(argv) {
       continue;
     }
     if (a === '--split-truncated') { opts.splitTruncated = true; continue; }
+    if (a === '--compact-synthesis') { opts.compactSynthesis = true; continue; }
     if (a === '--final-merge-limit') {
       const value = argv[++i];
       if (!/^\d+$/.test(value) || Number(value) < MAX_MERGE_CLAIMS || Number(value) > MAX_FINAL_MERGE_CLAIMS) {
@@ -438,12 +437,15 @@ async function main(argv) {
       operatorSelected: opts.model !== undefined, resumeFrom: opts.resumeFrom ?? null,
       batchMaxTokens: opts.batchMaxTokens,
       splitTruncated: opts.splitTruncated,
+      compactSynthesis: opts.compactSynthesis,
       maxRequests: opts.maxRequests,
       finalMergeLimit: opts.finalMergeLimit,
     });
   } catch (err) {
-    if (opts.json) console.log(JSON.stringify({ ok: false, error: { code: err.code ?? 'error', message: err.message } }, null, 2));
-    else console.error(`重放失败（${err.code ?? 'error'}）：${err.message}`);
+    const code = /^[A-Z][A-Z0-9_]{0,64}$/.test(err?.code) ? err.code : 'REPLAY_FAILED';
+    const message = err instanceof ReplayError ? err.message : '请检查基线、断点和输出目录';
+    if (opts.json) console.log(JSON.stringify({ ok: false, error: { code, message } }, null, 2));
+    else console.error(`重放失败（${code}）：${message}`);
     return 1;
   }
   const { info } = replay;
