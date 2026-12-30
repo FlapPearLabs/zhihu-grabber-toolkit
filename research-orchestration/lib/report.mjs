@@ -31,6 +31,7 @@ const RESULT_FILENAME = 'research-result.json';
 const SYNTHESIS_FILENAME = 'cross-source-synthesis.json';
 const CLAIMS_FILENAME = 'per-group-claims.json';
 const GROUP_STATE_FILENAME = 'multi-group-state.json';
+const SELECTION_DECISION_FILENAME = 'source-group-selection-decision.json';
 
 const CLAIM_KINDS = [['main', '主流观点'], ['minority', '少数观点'], ['contradictory', '反对观点']];
 const NUMERIC_ID = /^\d+$/;
@@ -149,6 +150,17 @@ function questionUrl(questionId) {
   return NUMERIC_ID.test(String(questionId)) ? `https://www.zhihu.com/question/${questionId}` : null;
 }
 
+/** Optional artifact: absent (or unsafe/unreadable) is normal and yields null. */
+function readOptionalJson(workDir, rel) {
+  const inspected = inspectArtifact(workDir, rel);
+  if (inspected.unsafe || !inspected.file) return null;
+  try {
+    return JSON.parse(readInspectedText(inspected, rel));
+  } catch {
+    return null;
+  }
+}
+
 function answerUrl(questionId, answerId) {
   return NUMERIC_ID.test(String(questionId)) && NUMERIC_ID.test(String(answerId))
     ? `https://www.zhihu.com/question/${questionId}/answer/${answerId}`
@@ -210,10 +222,20 @@ function sourceRefIds(refs) {
   return (refs ?? []).map((r) => (typeof r === 'string' ? r : r?.sourceRef)).filter((r) => typeof r === 'string');
 }
 
+/** The --max-group-answers disclosure recorded in the selection decision, or null. */
+function answerLimitOf(decision) {
+  const max = decision?.maxGroupAnswers;
+  if (!Number.isInteger(max) || max <= 0) return null;
+  const excluded = (Array.isArray(decision.excludedByAnswerLimit) ? decision.excludedByAnswerLimit : [])
+    .filter((e) => /^\d+$/.test(String(e?.questionId)) && Number.isInteger(e?.answerCount))
+    .map((e) => ({ questionId: String(e.questionId), answerCount: e.answerCount }));
+  return { max, excluded };
+}
+
 /**
  * Build the report model from loaded artifacts. Pure; no IO.
  */
-export function buildReportModel({ result, synthesisArtifact, claimsArtifact, index }) {
+export function buildReportModel({ result, synthesisArtifact, claimsArtifact, index, selectionDecision = null }) {
   if (result?.ok !== true) {
     throw new ReportError('REPORT_RUN_NOT_COMPLETE', 'research-result.json does not describe a completed run');
   }
@@ -289,6 +311,7 @@ export function buildReportModel({ result, synthesisArtifact, claimsArtifact, in
       stopReason: retrieval.stopReason ?? null,
       isFullCoverage: result.disclosure?.isFullCoverage === true,
     },
+    answerLimit: answerLimitOf(selectionDecision),
     families,
     unresolved,
     groups,
@@ -340,6 +363,12 @@ export function renderReportMarkdown(model) {
   lines.push(`| 议题 | ${o.familyCount}（跨问题 ${o.crossGroupCount}，存在分歧 ${o.conflictingCount}） |`);
   lines.push(`| 模型 | ${md([model.runtime.runtimeId, model.runtime.model].filter(Boolean).join(' / ') || '—')} |`);
   lines.push(`| 检索 | ${o.retrievalRounds ?? '—'} 轮，停止原因 ${md(o.stopReason ?? '—')} |`, '');
+  if (model.answerLimit) {
+    const { max, excluded } = model.answerLimit;
+    lines.push(excluded.length
+      ? `> 回答数超过 ${max} 条的问题没有纳入分析（一次模型调用装不下）：${excluded.map((e) => `[问题 ${e.questionId}](${questionUrl(e.questionId)})（${e.answerCount} 条回答）`).join('、')}。`
+      : `> 回答数上限 ${max} 条，没有问题因此被排除。`, '');
+  }
 
   lines.push('## 议题', '');
   if (model.families.length === 0) lines.push('没有形成可归类的议题。', '');
@@ -511,7 +540,7 @@ function rewriteReportInPlace(handle, dir, reportPath, expected, markdown) {
     assertSameRunDir(handle, dir);
     const bytes = Buffer.from(markdown, 'utf8');
     fs.ftruncateSync(fd, 0);
-    fs.writeSync(fd, bytes, 0, bytes.length, 0);
+    fs.writeFileSync(fd, bytes);
     // The inode is unchanged, so mode/ACL/owner are unchanged by construction;
     // no fchmod is needed (and it must not be attempted: it can EPERM on files
     // this process does not own).
@@ -557,23 +586,21 @@ function detectAccessAcl(targetPath) {
 /**
  * Write the report WITHOUT ever writing through an object it did not create.
  *
- * Create path: atomic (temp + rename, a reader sees the old file or the whole
+ * Create path: atomic (temp + exclusive link, a reader sees no file or the whole
  * new one). Update path: in place on the same inode, so a reader may observe a
  * truncated or partially written report for the duration of the rewrite — that
  * is the deliberate trade for never swapping the inode (ACL/mode/owner stay).
  *
  * Creation: bytes go to a fresh temp file in the same directory (O_EXCL) and
- * the entry is published with rename(), so nothing pre-planted under the name
- * is written through.
+ * the entry is published with link(), so an existing name is never overwritten.
  *
  * Update: the existing report is rewritten IN PLACE through a descriptor whose
  * dev+ino are re-verified against the file just inspected. Same inode means
  * the ACL, mode and ownership cannot be lost, and no directory entry is
  * published — so "swap the run directory between the check and the rename" has
  * no publication step to hijack. A hard-linked report (nlink > 1) or one we may
- * not write (no owner read+write bits) is still replaced with temp+rename, so a
- * shared canonical inode is never rewritten; those two cases keep the old,
- * documented publish window.
+ * not write (no owner read+write bits) is refused by the production CLI. Only
+ * legacy library calls with allowReplacement use the old replacement path.
  *
  * The write is confined to the directory object opened by `openRunDir`: the
  * directory identity is re-checked before the rename and after it, and the
@@ -597,7 +624,7 @@ function detectAccessAcl(targetPath) {
  * atomic — an ACL added in that window can be dropped. Pure JS cannot bind the
  * check and the replace atomically; the in-place path does not have the window.
  */
-function writeReportFile(workDir, markdown) {
+function writeReportFile(workDir, markdown, allowReplacement) {
   const dir = path.resolve(workDir);
   const handle = openRunDir(dir);
   try {
@@ -611,6 +638,9 @@ function writeReportFile(workDir, markdown) {
       // the ACL (if any) belongs to that inode, so it cannot be dropped.
       if (existing.nlink === 1 && (existing.mode & 0o600) === 0o600) {
         return rewriteReportInPlace(handle, dir, reportPath, existing, markdown);
+      }
+      if (!allowReplacement) {
+        throw new ReportError('REPORT_OUTPUT_UNSAFE', 'report.md cannot safely be updated in place');
       }
       // Replace path only (hard-linked or not owner-writable): a rename swaps
       // the inode, which would drop an ACL, and this layer cannot reproduce an
@@ -636,7 +666,7 @@ function writeReportFile(workDir, markdown) {
       try {
         created = fs.fstatSync(fd);
         temp = { dev: created.dev, ino: created.ino };
-        fs.writeSync(fd, Buffer.from(markdown, 'utf8'));
+        fs.writeFileSync(fd, markdown, 'utf8');
         // umask only narrows a CREATE mode, so the mode is applied explicitly:
         // 0600 for a new report, the existing mode for an update.
         fs.fchmodSync(fd, targetMode);
@@ -645,7 +675,13 @@ function writeReportFile(workDir, markdown) {
       }
 
       assertSameRunDir(handle, dir); // the temp file must still be inside the run
-      fs.renameSync(tempPath, reportPath);
+      if (existing) {
+        fs.renameSync(tempPath, reportPath);
+      } else {
+        // Publish without replacing a file created by another writer since inspection.
+        fs.linkSync(tempPath, reportPath);
+        fs.unlinkSync(tempPath);
+      }
       temp = null; // the object now lives at the target
 
       assertSameRunDir(handle, dir);
@@ -670,24 +706,44 @@ function writeReportFile(workDir, markdown) {
 }
 
 /**
+ * Read a COMPLETE run's artifacts and build the report model (also used by
+ * evaluation/score-run.mjs, so report.md and run metrics never disagree).
+ */
+export function loadReportModel(workDir) {
+  const result = readJson(workDir, RESULT_FILENAME);
+  const synthesisArtifact = readJson(workDir, SYNTHESIS_FILENAME);
+  const claimsArtifact = readJson(workDir, CLAIMS_FILENAME);
+  const groupState = readJson(workDir, GROUP_STATE_FILENAME);
+  const index = buildSourceIndex(workDir, groupState);
+  const selectionDecision = readOptionalJson(workDir, SELECTION_DECISION_FILENAME);
+  const model = buildReportModel({ result, synthesisArtifact, claimsArtifact, index, selectionDecision });
+  return { model, index, result, claimsArtifact, groupState };
+}
+
+/**
  * Render and write `report.md` for a completed run directory.
  * Returns { reportPath, model }.
  *
  * The target is validated as a file OBJECT: an existing symlink (or any other
  * non-regular object) is refused, so a `report.md → research-result.json` link
  * can never make rendering overwrite canonical run data. Creation publishes
- * atomically (temp file + rename); an update rewrites the same inode in place,
+ * atomically (temporary file + exclusive link); an ordinary update rewrites the same inode in place,
  * so a concurrent reader may see a truncated report. Both paths are bound to
  * the run directory OBJECT, so replacing the directory with a symlink cannot
  * redirect the report outside it.
  */
-export function writeReport(workDir) {
-  const result = readJson(workDir, RESULT_FILENAME);
-  const synthesisArtifact = readJson(workDir, SYNTHESIS_FILENAME);
-  const claimsArtifact = readJson(workDir, CLAIMS_FILENAME);
-  const groupState = readJson(workDir, GROUP_STATE_FILENAME);
-  const index = buildSourceIndex(workDir, groupState);
-  const model = buildReportModel({ result, synthesisArtifact, claimsArtifact, index });
-  const reportPath = writeReportFile(workDir, renderReportMarkdown(model));
+export function writeReport(workDir, { allowReplacement = true } = {}) {
+  const { model } = loadReportModel(workDir);
+  const reportPath = writeReportFile(workDir, renderReportMarkdown(model), allowReplacement);
   return { reportPath, model };
+}
+
+// Both production callers refuse replacement. Only the original library API
+// retains the legacy behaviour for existing callers and compatibility tests.
+export function deliverReport(workDir) {
+  try {
+    return { report: writeReport(workDir, { allowReplacement: false }), reportError: null };
+  } catch (error) {
+    return { report: null, reportError: error instanceof ReportError ? error.code : 'REPORT_OUTPUT_FAILED' };
+  }
 }

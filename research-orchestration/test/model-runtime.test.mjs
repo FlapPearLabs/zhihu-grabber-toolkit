@@ -224,6 +224,19 @@ test('M8: provider error text that echoes the key never reaches the error messag
   });
 });
 
+test('usage distinguishes a failed request with unknown cost from a successful retry', async () => {
+  const usageSink = [];
+  const { runtime } = await fakeModelRuntime((_body, { call }) => call === 1
+    ? { status: 503, body: 'PRIVATE_ERROR' }
+    : { text: '{}', usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
+  { usageSink, maxAttempts: 2 });
+  await runtime.mergeClaims({ claims: [] });
+  assert.deepEqual(usageSink.map(u => [u.attempt, u.ok, u.failure, u.totalTokens]),
+    [[1, false, 'http_503', null], [2, true, null, 15]]);
+  assert.equal(usageSink[0].costUsd, null);
+  assert.doesNotMatch(JSON.stringify(usageSink), /PRIVATE_ERROR/);
+});
+
 test('M9: analyze/synthesize send the T13/T14 prompts; usage is recorded per call without the key', async () => {
   const usageSink = [];
   const seen = [];

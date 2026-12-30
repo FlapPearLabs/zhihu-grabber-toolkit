@@ -155,6 +155,7 @@ export function createOrchestrator({
 
   function stageErrorCode(name) {
     switch (name) {
+      case 'zhihu-web-search':
       case 'zhihu-search': return 'search_failed';
       case 'zhihu-grab': return 'capture_failed';
       case 'zhihu-verify': return 'verification_failed';
@@ -229,30 +230,31 @@ export function createOrchestrator({
   async function stageSearch() {
     stageStart(STAGE_SEARCH);
     const pre = runner('zhihu-preflight', [], {});
-    let secretUsable = false;
+    let search = null;
     try {
       const p = parseJson(pre.stdout, 'zhihu-preflight');
-      secretUsable = Boolean(p?.secret?.usable);
+      if (p?.secret?.usable) search = 'zhihu-search';
+      else if (!p?.secret?.configured && p?.cookie?.usable && p.cookie.source === 'browser') search = 'zhihu-web-search';
     } catch {
       /* preflight stdout may be human; treat unparseable as unusable */
     }
-    if (!secretUsable) {
-      fail(new OrchestrationError('configuration_error', 'zhihu search secret is not usable（zhihu_secret.txt 或 ZHIHU_SECRET）', { stage: STAGE_SEARCH }));
+    if (!search) {
+      fail(new OrchestrationError('configuration_error', '搜索需要 zhigrab login 的浏览器会话或可用的开放平台配置。', { stage: STAGE_SEARCH }));
     }
-    const res = run('zhihu-search', [topic, '--json']);
+    const res = run(search, [topic, '--json']);
     let data;
     try {
       data = JSON.parse(res.stdout);
     } catch {
       fail(new OrchestrationError('search_failed', 'search output unparseable', { stage: STAGE_SEARCH, details: firstLine(res.stdout) }));
     }
-    if (data.ok !== true) {
+    if (data.ok !== true || (search === 'zhihu-web-search' ? data.source !== 'web' : data.source === 'web')) {
       fail(new OrchestrationError('search_failed', 'search returned ok=false', { stage: STAGE_SEARCH, details: data.error?.message }));
     }
     const candidates = Array.isArray(data.candidates) ? data.candidates : [];
     // Persist search evidence (observable + resumable); hash the EXACT file bytes for checkpoint validation.
     const searchFile = path.join(workDir, 'search-result.json');
-    const searchContent = `${JSON.stringify({ topic, candidates }, null, 2)}\n`;
+    const searchContent = `${JSON.stringify({ topic, source: search === 'zhihu-web-search' ? 'web' : 'official', candidates }, null, 2)}\n`;
     fs.writeFileSync(searchFile, searchContent);
     state.artifacts[STAGE_SEARCH] = toWorkRelative(workDir, searchFile);
     state.hashes[STAGE_SEARCH] = sha256(searchContent);

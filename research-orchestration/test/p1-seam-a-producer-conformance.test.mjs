@@ -69,7 +69,8 @@ function materializeProducer() {
   fs.writeFileSync(tarPath, tarBuf);
   const extractDir = path.join(base, 'tree');
   fs.mkdirSync(extractDir, { recursive: true });
-  execFileSync('tar', ['-xf', tarPath, '-C', extractDir]);
+  // Git Bash tar interprets a drive prefix as a remote archive host.
+  execFileSync('tar', ['-xf', 'producer.tar', '-C', 'tree'], { cwd: base });
   const moduleUrl = pathToFileURL(
     path.join(extractDir, 'research-orchestration', 'lib', 'multi-group-execution.mjs'),
   ).href;

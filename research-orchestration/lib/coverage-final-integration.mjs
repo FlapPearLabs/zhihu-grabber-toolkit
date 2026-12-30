@@ -493,7 +493,7 @@ export function runRetrievalFeedbackLoop({
  *   - none      → fail-closed outcome { ok:false, code }.
  */
 export function applySourceGroupSelection({
-  coverageState, pool, plan, workDir, journal, clarification = null, minScore = undefined,
+  coverageState, pool, plan, workDir, journal, clarification = null, minScore = undefined, maxGroupAnswers = null,
 } = {}) {
   if (!isPlainObject(pool) || !Array.isArray(pool.candidates)) {
     failClosed(CFI_ERROR_INVALID_INPUT, 'applySourceGroupSelection requires the accumulated retrieval pool');
@@ -503,6 +503,7 @@ export function applySourceGroupSelection({
   const opts = {};
   if (minScore !== undefined) opts.minScore = minScore;
   if (clarification != null) opts.clarification = clarification;
+  if (maxGroupAnswers !== null && maxGroupAnswers !== undefined) opts.maxGroupAnswers = maxGroupAnswers;
   const decision = selectSourceGroups(pool, plan, opts);
   const persisted = persistSelectionDecision(workDir, decision, {
     trustedPlanStrings: new Set(Array.isArray(plan?.queryVariants) ? plan.queryVariants : []),
@@ -698,6 +699,7 @@ export function selectResearchCorpusWithCoverage({
  */
 export async function analyzeSelectedCorpus({
   coverageState, corpusArtifact, manifest, planHash: expectedPlanHash, runtime, workDir, journal,
+  analysisMode = 'single', analysisOptions = {}, checkpoints = null, finalMergeLimit,
 } = {}) {
   requireJournalAtStage(journal, STAGE_PER_GROUP_ANALYSIS);
 
@@ -709,12 +711,18 @@ export async function analyzeSelectedCorpus({
     canonicalGroupIdentityResolver: buildRealProvenanceResolver({ manifest, artifactsRoot: workDir }),
     authorRefResolver: buildRealAuthorRefResolver({ manifest, artifactsRoot: workDir }),
     coverageState,
+    analysisMode,
+    analysisOptions,
+    checkpoints,
+    finalMergeLimit,
+    onRejectedOutput: (rejected) => appendEvent(workDir, { event: 'model_output_rejected', ...rejected }),
   });
   persistCoverageState(workDir, result.coverageState);
   recordStage(journal, STAGE_PER_GROUP_ANALYSIS);
   appendEvent(workDir, {
     event: 'per_group_analysis_complete',
     groups: result.artifact.groupRepresentations.length,
+    analysisMode,
   });
   return { ok: true, coverageState: result.coverageState, seamCArtifact: result.artifact, groupResults: result.groupResults };
 }
@@ -744,8 +752,12 @@ export async function produceSynthesisWithCoverage({
   }
 
   const result = await produceCrossSourceSynthesis({ seamCArtifact, runtime, coverageState, priorSynthesis });
+  for (const rejected of result.rejectedProposals ?? []) {
+    appendEvent(workDir, { event: 'model_output_rejected', stage: 'synthesis', attempt: rejected.attempt, reason: rejected.reason });
+  }
   if (!result.ok) {
-    failClosed(CFI_ERROR_SYNTHESIS_FAILED, `cross-source synthesis failed closed: ${String(result.code)}`, {
+    const why = result.reason ? ` (${result.reason})` : '';
+    failClosed(CFI_ERROR_SYNTHESIS_FAILED, `cross-source synthesis failed closed: ${String(result.code)}${why}`, {
       code: result.code,
       ...(result.preSynthesisGuard ? { preSynthesisGuard: result.preSynthesisGuard } : {}),
     });

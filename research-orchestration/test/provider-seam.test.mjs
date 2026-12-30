@@ -43,7 +43,7 @@ import {
   validateProviderResult,
   createProviderSeam,
 } from '../lib/provider-seam.mjs';
-import { createOfficialSearchAdapter } from '../lib/official-search-provider.mjs';
+import { createOfficialSearchAdapter, createWebSearchAdapter } from '../lib/official-search-provider.mjs';
 import { createSessionCaptureAdapter } from '../lib/session-capture-provider.mjs';
 
 // ---------------------------------------------------------------------------
@@ -109,6 +109,30 @@ function validSearchResult(overrides = {}) {
 function okHandler(body, status = 0) {
   return () => ({ status, stdout: body, stderr: '' });
 }
+
+test('web search has an independent session channel and cannot count official responses as web results', () => {
+  const payload = JSON.parse(searchPayload([{ questionId: '201', title: '主题', url: 'https://www.zhihu.com/question/201' }]));
+  const runner = makeRecordingRunner({ 'zhihu-web-search': () => okHandler(JSON.stringify(payload))() });
+  const seam = createProviderSeam({ adapters: [createWebSearchAdapter({ runner, now: FIXED_NOW })] });
+  assert.equal(seam.retrieve(CAPABILITY_SEARCH, { query: 'q' }).ok, false);
+  payload.source = 'web';
+  const result = seam.retrieve(CAPABILITY_SEARCH, { query: 'q' });
+  assert.equal(result.provider_id, 'zhihu-web-search');
+  assert.equal(result.auth_class, AUTH_CLASS_SESSION);
+  assert.equal(result.completeness.status, 'unknown');
+  assert.equal(result.items[0].provenance.rankOrigin, 'web_search_result_order');
+});
+
+test('a rejected web page stops subsequent queries for the same research run', () => {
+  let calls = 0;
+  const web = createWebSearchAdapter({ runner() {
+    calls++;
+    return { status: 1, stdout: '{"ok":false,"error":{"type":"web_search_failed"}}' };
+  } });
+  assert.equal(web.retrieve({ query: 'first' }).ok, false);
+  assert.equal(web.retrieve({ query: 'second' }).failure.code, 'WEB_SEARCH_STOPPED');
+  assert.equal(calls, 1);
+});
 
 // ---------------------------------------------------------------------------
 // A. seam contract — constants and validators

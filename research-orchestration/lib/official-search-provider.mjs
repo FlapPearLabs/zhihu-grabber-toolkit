@@ -2,19 +2,14 @@
 /**
  * research-orchestration/lib/official-search-provider.mjs
  *
- * P1-T05 — Official Search adapter (first / currently only known retrieval-ranked
- * ZhihuDataProvider capability; Approved Spec §5.1 / §5.4; D-2a; Issue #37).
- *
- * REUSE_FIRST: this adapter WRAPS the existing `zhihu-answer-grabber` official-search
- * primitive (`searchQuestions` via the `search --json` CLI machine contract). It does
- * not reimplement search, signing, retry, or enrichment logic; it never sees the
- * Access Secret (the primitive resolves credentials itself; auth_class is a
- * classification only).
+ * Official and browser searches use the same `search --json` candidate
+ * contract, with distinct provider, authentication and provenance identities.
+ * The primitive owns all search IO and credentials (P1-T05, Issue #37).
  *
  * Contract notes:
  *   - candidate identity: canonical questionId (the primitive only emits IDs it
  *     extracted from zhihu.com question URLs);
- *   - provenance: official search result order (retrieval-ranked channel for RRF §5.4);
+ *   - provenance: result order within the chosen channel (RRF §5.4);
  *   - source_url: boundary-validated by reusing the existing `classifyUrl` security
  *     classifier — a rejected URL is dropped to a per-item failure identity, never
  *     passed through unvalidated;
@@ -36,6 +31,7 @@ import { bindCanonicalProviderTitle } from './provider-title-origin.mjs';
 import {
   CAPABILITY_SEARCH,
   AUTH_CLASS_OFFICIAL_SECRET,
+  AUTH_CLASS_SESSION,
   COMPLETENESS_UNKNOWN,
   PROVIDER_ZHIHU_OFFICIAL_SEARCH,
 } from './provider-seam.mjs';
@@ -156,13 +152,25 @@ function processExitFailure({ providerId, capability, authClass, retrievedAt, re
  *     primitive runner (same injectable seam as orchestrator.mjs); default spawns the real CLI
  * @param {() => string} [opts.now] injectable ISO clock
  */
-export function createOfficialSearchAdapter({ runner, now = defaultNow } = {}) {
-  if (typeof runner !== 'function') throw new TypeError('official-search adapter requires a runner');
+export function createOfficialSearchAdapter(options) {
+  return searchAdapter(options, false);
+}
+
+export function createWebSearchAdapter(options) {
+  return searchAdapter(options, true);
+}
+
+function searchAdapter({ runner, now = defaultNow } = {}, web) {
+  const providerId = web ? 'zhihu-web-search' : PROVIDER_ZHIHU_OFFICIAL_SEARCH;
+  const authClass = web ? AUTH_CLASS_SESSION : AUTH_CLASS_OFFICIAL_SECRET;
+  const primitive = web ? 'zhihu-web-search' : 'zhihu-search';
+  let stopped = false;
+  if (typeof runner !== 'function') throw new TypeError('search adapter requires a runner');
 
   return {
-    providerId: PROVIDER_ZHIHU_OFFICIAL_SEARCH,
+    providerId,
     capability: CAPABILITY_SEARCH,
-    authClass: AUTH_CLASS_OFFICIAL_SECRET,
+    authClass,
 
     /**
      * @param {{ query: string }} input
@@ -173,9 +181,9 @@ export function createOfficialSearchAdapter({ runner, now = defaultNow } = {}) {
 
       if (typeof query !== 'string' || query.trim().length === 0) {
         return failureResult({
-          providerId: PROVIDER_ZHIHU_OFFICIAL_SEARCH,
+          providerId,
           capability: CAPABILITY_SEARCH,
-          authClass: AUTH_CLASS_OFFICIAL_SECRET,
+          authClass,
           retrievedAt,
           code: 'SEARCH_INPUT_INVALID',
           failureClass: 'input',
@@ -183,15 +191,18 @@ export function createOfficialSearchAdapter({ runner, now = defaultNow } = {}) {
         });
       }
 
-      const res = runner('zhihu-search', [query, '--json']);
+      if (stopped) return failureResult({ providerId, capability: CAPABILITY_SEARCH, authClass, retrievedAt,
+        code: 'WEB_SEARCH_STOPPED', failureClass: 'provider', detail: 'web search stopped after failure' });
+      const res = runner(primitive, [query, '--json']);
 
       // Review repair (P1-2, Issue #37): enforce the primitive process contract BEFORE
       // parsing — a non-zero exit is a failure even if stdout claims ok=true.
       if (res.status !== 0) {
+        if (web) stopped = true;
         return processExitFailure({
-          providerId: PROVIDER_ZHIHU_OFFICIAL_SEARCH,
+          providerId,
           capability: CAPABILITY_SEARCH,
-          authClass: AUTH_CLASS_OFFICIAL_SECRET,
+          authClass,
           retrievedAt,
           res,
         });
@@ -202,9 +213,9 @@ export function createOfficialSearchAdapter({ runner, now = defaultNow } = {}) {
         payload = JSON.parse(res.stdout);
       } catch {
         return failureResult({
-          providerId: PROVIDER_ZHIHU_OFFICIAL_SEARCH,
+          providerId,
           capability: CAPABILITY_SEARCH,
-          authClass: AUTH_CLASS_OFFICIAL_SECRET,
+          authClass,
           retrievedAt,
           code: 'PROVIDER_OUTPUT_UNPARSEABLE',
           failureClass: 'contract',
@@ -218,9 +229,9 @@ export function createOfficialSearchAdapter({ runner, now = defaultNow } = {}) {
         // withholding notice is. The observed `error.type` stays machine-readable
         // ONLY when it crosses the structured identity gate (see above).
         return failureResult({
-          providerId: PROVIDER_ZHIHU_OFFICIAL_SEARCH,
+          providerId,
           capability: CAPABILITY_SEARCH,
-          authClass: AUTH_CLASS_OFFICIAL_SECRET,
+          authClass,
           retrievedAt,
           code: 'PROVIDER_REPORTED_FAILURE',
           failureClass: 'provider',
@@ -229,15 +240,15 @@ export function createOfficialSearchAdapter({ runner, now = defaultNow } = {}) {
         });
       }
 
-      if (!Array.isArray(payload.candidates)) {
+      if ((web ? payload.source !== 'web' : payload.source === 'web') || !Array.isArray(payload.candidates)) {
         return failureResult({
-          providerId: PROVIDER_ZHIHU_OFFICIAL_SEARCH,
+          providerId,
           capability: CAPABILITY_SEARCH,
-          authClass: AUTH_CLASS_OFFICIAL_SECRET,
+          authClass,
           retrievedAt,
           code: 'PROVIDER_RESULT_CONTRACT_INVALID',
           failureClass: 'contract',
-          detail: 'candidates is not an array',
+          detail: 'unexpected search source or candidates',
         });
       }
 
@@ -245,9 +256,9 @@ export function createOfficialSearchAdapter({ runner, now = defaultNow } = {}) {
         const item = {
           identity: { kind: 'candidate', questionId: String(candidate?.questionId ?? '') },
           provenance: {
-            route: OFFICIAL_SEARCH_ROUTE,
+            route: web ? 'zhihu-answer-grabber:web-search' : OFFICIAL_SEARCH_ROUTE,
             rank: index + 1,
-            rankOrigin: 'official_search_result_order',
+            rankOrigin: web ? 'web_search_result_order' : 'official_search_result_order',
           },
           source_url: null,
           facts: {},
@@ -275,15 +286,15 @@ export function createOfficialSearchAdapter({ runner, now = defaultNow } = {}) {
         for (const key of ['title', 'contentType', 'answerCount']) {
           if (Object.hasOwn(candidate, key)) item.facts[key] = candidate[key];
         }
-        bindCanonicalProviderTitle(item, res, PROVIDER_ZHIHU_OFFICIAL_SEARCH);
+        bindCanonicalProviderTitle(item, res, providerId);
         return item;
       });
 
       return {
         ok: true,
-        provider_id: PROVIDER_ZHIHU_OFFICIAL_SEARCH,
+        provider_id: providerId,
         capability: CAPABILITY_SEARCH,
-        auth_class: AUTH_CLASS_OFFICIAL_SECRET,
+        auth_class: authClass,
         retrieved_at: retrievedAt,
         items,
         completeness: {

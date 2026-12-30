@@ -399,7 +399,7 @@ describe('F4 — preflight matches the execution mode', () => {
 
 describe('F5 — ledger default path is repository-root-relative (cwd must not matter)', () => {
   test('path identical before/after chdir', () => {
-    const fakeRoot = '/fake/repo-root';
+    const fakeRoot = pathResolve('/fake/repo-root');
     const before = defaultLedgerPath(fakeRoot);
     const prevCwd = process.cwd();
     try {
@@ -412,8 +412,8 @@ describe('F5 — ledger default path is repository-root-relative (cwd must not m
     assert.equal(before, join(fakeRoot, 'work', 'p1-wave-latest', 'execution-ledger.json'));
   });
   test('explicit absolute path wins over default', () => {
-    const p = '/tmp/whatever/ledger.json';
     const dir = mkdtempSync(join(tmpdir(), 'p1-f5-'));
+    const p = join(dir, 'explicit', 'ledger.json');
     const written = writeLedger(buildLedger({ stage: 'FINAL', steps: [] }), p, dir);
     assert.equal(written, p);
     rmSync(dir, { recursive: true, force: true });

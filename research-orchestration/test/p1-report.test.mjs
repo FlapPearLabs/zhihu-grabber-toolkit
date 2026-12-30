@@ -252,7 +252,30 @@ test('R3: a report that cannot be written warns but keeps exit 0 and the canonic
   const parsed = JSON.parse(json.stdout);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.report, null);
+  assert.equal(parsed.reportError, 'REPORT_OUTPUT_UNSAFE');
   assert.match(json.stderr, /未能生成 report\.md/);
+});
+
+test('required report: refusal leaves shared files and the completed checkpoint intact', async () => {
+  const workDir = await completedRun();
+  const alias = path.join(workDir, 'existing.md');
+  const target = path.join(workDir, REPORT_FILENAME);
+  fs.writeFileSync(alias, 'preserve');
+  fs.linkSync(alias, target);
+  const failure = runCli(['--work', workDir, '--require-report', '--json']);
+  assert.equal(failure.status, 1);
+  const data = JSON.parse(failure.stdout);
+  assert.equal(data.ok, false);
+  assert.equal(data.error.type, 'report_failed');
+  assert.equal(data.reportError, 'REPORT_OUTPUT_UNSAFE');
+  assert.equal(data.researchComplete, true);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'preserve');
+  assert.equal(fs.statSync(target).ino, fs.statSync(alias).ino);
+  fs.unlinkSync(target);
+  const retry = runCli(['--work', workDir, '--require-report', '--json']);
+  assert.equal(retry.status, 0);
+  assert.equal(JSON.parse(retry.stdout).reused, true);
+  assert.match(fs.readFileSync(target, 'utf8'), /^# 研究报告/m);
 });
 
 function hostileFixture() {

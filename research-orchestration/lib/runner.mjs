@@ -49,13 +49,21 @@ export function defaultRunner() {
    */
   return function runPrimitive(name, args, opts = {}) {
     switch (name) {
-      case 'zhihu-search': {
-        const result = run(ZHIHU_CLI, ['search', ...args], opts);
-        return result.status === 0
-          ? recordCanonicalSearchResponse(result, 'zhihu-official-search', 'stdout') : result;
+      case 'zhihu-search':
+      case 'zhihu-web-search':
+      case 'zhihu-grab': {
+        // The child uses pipes, so carry the invoking terminal's interactive
+        // intent explicitly. Never open the UI from an unattended research job.
+        const interactive = process.stdin.isTTY && process.stderr.isTTY && !process.env.CI;
+        const source = name === 'zhihu-web-search' ? 'web' : 'official';
+        const command = name === 'zhihu-grab' ? ['grab', ...args] : ['search', ...args, '--search-source', source];
+        const result = run(ZHIHU_CLI, command, {
+          ...opts,
+          env: { ZAG_AUTO_LOGIN: process.env.ZAG_AUTO_LOGIN ?? (interactive ? '1' : '0'), ...opts.env },
+        });
+        if (name === 'zhihu-grab' || result.status !== 0) return result;
+        return recordCanonicalSearchResponse(result, `zhihu-${source}-search`, 'stdout');
       }
-      case 'zhihu-grab':
-        return run(ZHIHU_CLI, ['grab', ...args], opts);
       case 'zhihu-verify':
         return run(path.join(ZHIHU_SCRIPTS, 'verify-output.mjs'), args, opts);
       case 'zhihu-handoff':

@@ -94,7 +94,8 @@ import {
 import { loadCoverageState, validateCoverageState } from './coverage-state.mjs';
 import { MULTI_GROUP_STATE_FILENAME } from './multi-group-execution.mjs';
 import { CAPABILITY_SEARCH, createProviderSeam } from './provider-seam.mjs';
-import { createOfficialSearchAdapter } from './official-search-provider.mjs';
+import { createOfficialSearchAdapter, createWebSearchAdapter } from './official-search-provider.mjs';
+import { chooseSearchSource } from '../../zhihu-answer-grabber/src/web-search.js';
 import { createGlobalSearchAdapter } from './global-search-provider.mjs';
 import { createSessionCaptureAdapter } from './session-capture-provider.mjs';
 import { defaultRunner } from './runner.mjs';
@@ -117,11 +118,13 @@ import {
   STAGE_FAILED,
 } from './state.mjs';
 import { createEmbeddingProvider } from './embedding-provider.mjs';
+import { ANALYSIS_MODES, normalizeAnalysisOptions } from './per-group-claim-extraction.mjs';
 import { REQUIRED_EMBEDDING_IDENTITY } from './dense-geometry.mjs';
 import { deriveCanonicalSourceId } from './rce-input-adapter.mjs';
 import { assertArtifactSafe } from './rrf.mjs';
 import { recordCanonicalSearchResponse, parseBoundProviderPool, registerPrivateTitleRoot } from './provider-title-origin.mjs';
-import { createModelRuntime, isResearchRuntimeIdentity, runtimeRunKey, assertRuntimeQualified, runtimeIdentityFor, parseModelSpec, DEFAULT_MODEL_SPEC } from './model-runtime.mjs';
+import { isResearchRuntimeIdentity, runtimeRunKey, ModelRuntimeError } from './model-runtime.mjs';
+import { selectResearchRuntime } from './runtime-selection.mjs';
 import { validateCompleteReuseClosure, CHECKPOINT_BINDING_ACCUMULATED_POOL, CHECKPOINT_BINDING_SELECTION_DECISION, CHECKPOINT_BINDING_COVERAGE_STATE } from './p1-reuse-closure.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -155,6 +158,7 @@ const CFC_ANALYSIS_FAILED = 'analysis_failed';
 const CFC_SYNTHESIS_FAILED = 'synthesis_failed';
 const CFC_INCOMPLETE_ANALYSIS = 'incomplete_analysis';
 const CFC_ABORTED = 'p1_compose_aborted';
+const CFC_ANALYSIS_INVALID = 'analysis_config_invalid';
 const CFC_CLARIFICATION_REQUIRED = 'clarification_required';
 const CLARIFICATION_KEY = 'source-group-clarification';
 const CLARIFICATION_REQUEST_FILE = 'source-group-clarification-request.json';
@@ -186,7 +190,7 @@ function boundClarificationRequest(workDir, state) {
 
 // Read-only input admission, BEFORE COMPLETE reuse, planner fallback or any write.
 // The checkpoint is still the sole authority; the response cannot grant reuse.
-function admitClarification({ workDir, state, runId, response, config, targetedEnabled }) {
+function admitClarification({ workDir, state, runId, response, config, targetedEnabled, maxGroupAnswers = null }) {
   const refused = code => ({ ok: false, code });
   try {
     if (!isPlainObject(response) || Object.keys(response).sort().join(',') !== 'binding,clarification,schemaVersion'
@@ -223,7 +227,7 @@ function admitClarification({ workDir, state, runId, response, config, targetedE
       if (state.stage !== STAGE_SELECT || state.hashes[CHECKPOINT_BINDING_COVERAGE_STATE] !== request.binding.coverageHash
         || state.hashes[CHECKPOINT_BINDING_SELECTION_DECISION] !== request.binding.pendingDecisionHash)
         return refused('clarification_stale');
-      const decision = selectSourceGroups(reentry.pool, loaded.plan, { clarification: input.clarification });
+      const decision = selectSourceGroups(reentry.pool, loaded.plan, { clarification: input.clarification, maxGroupAnswers });
       if (decision.verdict !== 'auto') return { ok: false, code: decision.reason,
         clarificationRequired: true, clarificationRequest: request,
         options: request.clarification.options.map(o => o.questionId) };
@@ -823,7 +827,24 @@ export function createSyncGlobalSearchTransport({ timeoutMs = 30_000 } = {}) {
 // embedding computation (T11 dense geometry; exact seam-B recipe contract)
 // ---------------------------------------------------------------------------
 
-async function computeEmbeddings({ manifest, workDir, provider, fail }) {
+/**
+ * questionId → the question's title as the retrieval pool recorded it (search
+ * result facts), with Zhihu's " - 知乎" page suffix removed. Used only as the
+ * dense-geometry target text when the capture lost the title.
+ */
+function searchTitlesFromPool(pool) {
+  const titles = new Map();
+  for (const c of pool?.candidates ?? []) {
+    const qid = c?.identity?.questionId;
+    const raw = c?.facts?.title;
+    if (typeof qid !== 'string' || typeof raw !== 'string') continue;
+    const title = raw.replace(/\s*-\s*知乎\s*$/u, '').trim();
+    if (title) titles.set(qid, title);
+  }
+  return titles;
+}
+
+async function computeEmbeddings({ manifest, workDir, provider, fail, searchTitles = new Map(), onTitleFallback = () => {} }) {
   const texts = [];
   const slots = []; // { kind: 'source' | 'target', key } — parallel to texts
   for (const g of manifest.groups) {
@@ -841,7 +862,13 @@ async function computeEmbeddings({ manifest, workDir, provider, fail }) {
       slots.push({ kind: 'source', key: deriveCanonicalSourceId(g.groupId, entry.id) });
       texts.push(String(entry.excerpt ?? ''));
     }
-    const targetText = String(parsed.questionTitle ?? '');
+    // The capture degrades to an empty title when Zhihu's question-info request
+    // fails; the same question's search-result title is then the target text.
+    let targetText = String(parsed.questionTitle ?? '');
+    if (targetText.length === 0 && searchTitles.has(String(parsed.questionId ?? g.groupId))) {
+      targetText = searchTitles.get(String(parsed.questionId ?? g.groupId));
+      onTitleFallback(g.groupId);
+    }
     if (targetText.length === 0) fail(CFC_GROUP_EXECUTION_FAILED, `no questionTitle for group ${g.groupId}`);
     slots.push({ kind: 'target', key: g.groupId });
     texts.push(targetText);
@@ -967,7 +994,16 @@ export async function composeP1Research({
   fetchImpl = fetch,
   model = null,
   modelBaseUrl = null,
+  operatorSelected = false,
+  searchSource = 'official',
   config = undefined,
+  maxGroupAnswers = null,
+  analysisMode = 'single',
+  analysisOptions = null,
+  chunkedCheckpoints = null,
+  finalMergeLimit,
+  batchMaxTokens,
+  requestBudget = null,
   usageSink = null,
   restart = false,
   planner = null,
@@ -995,6 +1031,20 @@ export async function composeP1Research({
   if (!isNonEmptyString(workDir)) {
     return fail(CFC_ABORTED, 'workDir is required');
   }
+  if (!ANALYSIS_MODES.includes(analysisMode)) {
+    return fail(CFC_ANALYSIS_INVALID, `analysis mode must be one of ${ANALYSIS_MODES.join('/')}`);
+  }
+  if (analysisMode === 'single' && analysisOptions !== null && analysisOptions !== undefined) {
+    return fail(CFC_ANALYSIS_INVALID, 'analysis options apply only to the chunked analysis mode');
+  }
+  let effectiveAnalysisOptions = null;
+  if (analysisMode === 'chunked') {
+    try {
+      effectiveAnalysisOptions = normalizeAnalysisOptions(analysisOptions ?? {});
+    } catch (error) {
+      return fail(CFC_ANALYSIS_INVALID, `analysis mode chunked: ${error.message}`);
+    }
+  }
   registerPrivateTitleRoot(path.resolve(workDir));
   const normalizedTopic = topic.trim();
 
@@ -1009,54 +1059,14 @@ export async function composeP1Research({
   }
   let effectiveRuntime = runtime;
   if (!preparing && (effectiveRuntime === null || effectiveRuntime === undefined)) {
-    // Capability isolation is gated PER RUNTIME (V0.3 §5 / R2-4 / §T5): only a
-    // runtime with a NAMED CAPABILITY_ISOLATION_AVAILABLE = YES in the approved
-    // scope may be ENABLED, and NO/UNKNOWN fails closed as
-    // capability_isolation_unavailable. Selecting a model is what enables a
-    // runtime, so the gate sits on the selection itself — before a credential
-    // is resolved, a provider is loaded or a transport is built — and a custom
-    // base URL is not a bypass.
-    //
-    // The injected `runtime` seam below deliberately bypasses this gate: it is a
-    // TRUSTED INTERNAL seam (deterministic tests, the P2A T14 acceptance harness,
-    // and embedding doubles), where the caller owns the object and its
-    // qualification. It is not the P1 product entry path: bin/research-p1.mjs
-    // never passes `runtime` — it forwards only --model / --base-url into the
-    // gated branch below, and Q7 asserts that structurally. The other known
-    // caller, evaluation/product-worker.mjs, injects a deterministic double whose
-    // transport refuses the network; it cannot reach a real provider either.
-    // Gating the createModelRuntime() factory itself would reject those
-    // deterministic fake seams without closing any public path. Whether trusted
-    // internal callers must share the same contract is an open decision recorded
-    // in the handoff, not something this layer may assume.
-    let requested;
     try {
-      // The qualified identity is the FULL configuration: runtime, model and
-      // the ACTUAL endpoint. A custom base URL is part of what is being enabled,
-      // so an unqualified endpoint must be refused here, not discovered later.
-      requested = {
-        ...runtimeIdentityFor(parseModelSpec(model ?? DEFAULT_MODEL_SPEC)),
-        customEndpoint: modelBaseUrl === null || modelBaseUrl === undefined || modelBaseUrl === ''
-          ? null
-          : modelBaseUrl,
-      };
+      effectiveRuntime = await selectResearchRuntime({ model, modelBaseUrl, operatorSelected, fetchImpl, usageSink, batchMaxTokens, requestBudget });
     } catch (error) {
-      return fail(CFC_RUNTIME_NOT_SUPPORTED, error?.message ?? String(error));
-    }
-    try {
-      assertRuntimeQualified(requested);
-    } catch (error) {
-      return fail(CFC_CAPABILITY_ISOLATION_UNAVAILABLE, error?.message ?? String(error));
-    }
-    try {
-      effectiveRuntime = await createModelRuntime({
-        ...(model ? { spec: model } : {}),
-        baseUrl: modelBaseUrl,
-        fetchImpl,
-        usageSink,
-      });
-    } catch (error) {
-      return fail(CFC_RUNTIME_NOT_SUPPORTED, error?.message ?? String(error));
+      if (error instanceof ModelRuntimeError && error.code === 'credential_unavailable') {
+        return fail(error.code, error.message);
+      }
+      const code = error?.code === 'runtime_not_qualified' ? CFC_CAPABILITY_ISOLATION_UNAVAILABLE : CFC_RUNTIME_NOT_SUPPORTED;
+      return fail(code, error instanceof ModelRuntimeError ? error.message : 'model initialization failed');
     }
   }
   if (!preparing && !isResearchRuntimeIdentity(effectiveRuntime)) {
@@ -1079,6 +1089,34 @@ export async function composeP1Research({
     return fail(CFC_RUNTIME_NOT_SUPPORTED, error?.message ?? String(error));
   }
   const runId = runIdentityHash({ topic: normalizedTopic, mode, percent: null, runtime: runtimeKey, questionIds });
+  // The answer-count limit changes which groups a run may select, so it is part
+  // of the configuration identity seen by every checkpoint / reuse gate, while
+  // `config` itself stays the retrieval round-controller configuration.
+  // The chunked analysis mode (with its batch budgets) changes the claims a run
+  // produces, so it joins the configuration identity the same way; the default
+  // single-call mode adds nothing, keeping existing runs reusable.
+  const existing = restart ? null : readState(workDir);
+  if (!['auto', 'official', 'web'].includes(searchSource)) return fail(CFC_STATE_INVALID, 'unknown search source');
+  // Resume the original channel, even if a credential was added or removed.
+  // Historical checkpoints predate browser search and always used official.
+  const source = searchSource === 'auto' && existing
+    ? existing.searchSource ?? 'official'
+    : chooseSearchSource(searchSource);
+  if (!['official', 'web'].includes(source)) return fail(CFC_STATE_INVALID, 'unknown search source');
+  if (existing && source !== (existing.searchSource ?? 'official')) {
+    return fail(CFC_RUN_IDENTITY_CONFLICT, 'search source changed; use a separate work directory or --restart');
+  }
+  // The web channel reads one visible result page per query. Repeating the
+  // same pages would produce neither fresh evidence nor proof of saturation.
+  const roundConfig = source === 'web' ? { ...config, maxRetrievalRounds: 1 } : config;
+  const identityExtras = {
+    ...(source === 'web' ? { searchSource: source } : {}),
+    ...(maxGroupAnswers === null || maxGroupAnswers === undefined ? {} : { sourceGroupSelection: { maxGroupAnswers } }),
+    ...(analysisMode === 'single' ? {} : { analysis: { mode: analysisMode, mergeVersion: 2, ...effectiveAnalysisOptions } }),
+  };
+  const identityConfig = Object.keys(identityExtras).length === 0
+    ? roundConfig
+    : { ...roundConfig, ...identityExtras };
 
   // 1. State bootstrap / resume classification (checkpoint identity validated —
   //    FILE EXISTS != VALID CACHE). restart discards any prior checkpoint and
@@ -1086,18 +1124,17 @@ export async function composeP1Research({
   //    calls; explicit clarification instead uses the bound request below).
   //    A new occurrence always proposes a fresh plan and never
   //    silently reuses a prior occurrence's plan/derived state.
-  const existing = restart ? null : readState(workDir);
   if (clarificationResponse !== null && injectedPlan !== null) return fail('clarification_invalid');
   const clarificationAdmission = clarificationResponse === null ? null
     : restart ? { ok: false, code: 'clarification_stale' }
       : admitClarification({ workDir, state: existing, runId, response: clarificationResponse,
-        config, targetedEnabled: targetedSubphase !== null });
+        config: identityConfig, targetedEnabled: targetedSubphase !== null, maxGroupAnswers });
   if (clarificationAdmission && !clarificationAdmission.ok) return clarificationAdmission;
   if (clarificationResponse === null && existing?.stage === STAGE_SELECT && existing.hashes?.[CLARIFICATION_KEY]) {
     const request = boundClarificationRequest(workDir, existing);
     const loaded = loadPlan(workDir);
     const proof = loaded.ok ? planResumeReentry({ workDir, priorState: existing,
-      planHash: loaded.planHash, currentConfigFingerprint: configFingerprint(config) }) : null;
+      planHash: loaded.planHash, currentConfigFingerprint: configFingerprint(identityConfig) }) : null;
     if (!request || !proof?.ok || existing.runId !== runId
       || request.binding.occurrenceId !== existing.occurrenceId || request.binding.planHash !== loaded.planHash
       || request.binding.poolHash !== existing.hashes[CHECKPOINT_BINDING_ACCUMULATED_POOL]
@@ -1135,7 +1172,7 @@ export async function composeP1Research({
           workDir,
           state: existing,
           boundPlanHash: existing.p1FinalCoveragePlanHash,
-          currentConfigFingerprint: configFingerprint(config),
+          currentConfigFingerprint: configFingerprint(identityConfig),
         });
       } catch (error) {
         closure = {
@@ -1223,7 +1260,8 @@ export async function composeP1Research({
     archivePriorOccurrenceDerivedState(workDir, occurrenceId);
   }
 
-  const state = makeState({ workDir, topic: normalizedTopic, mode, percent: null, runtime: runtimeKey, questionIds, occurrenceId, config });
+  const state = makeState({ workDir, topic: normalizedTopic, mode, percent: null, runtime: runtimeKey, questionIds, occurrenceId, config: identityConfig });
+  if (source === 'web') state.searchSource = source;
   state.stage = STAGE_SEARCH;
   // P1-R06 repair (independent-review P1-2): a resuming occurrence must NOT
   // replace the durable checkpoint before the re-entry proof has decided what
@@ -1310,10 +1348,11 @@ export async function composeP1Research({
       appendEvent(workDir, { event: 'plan_proposed', planHash: expectedPlanHash, occurrenceId, restart: restart === true });
     }
 
-    // 3. Provider seam (official zhihu_search + global_search — NO substitution).
+    // 3. Choose before retrieval. Browser search is one channel, never a
+    // second official search or a retry after a provider rejection.
     const effectiveRunner = runner ?? defaultRunner();
     const effectiveSeam = seam ?? createProviderSeam({
-      adapters: [
+      adapters: source === 'web' ? [createWebSearchAdapter({ runner: effectiveRunner })] : [
         createOfficialSearchAdapter({ runner: effectiveRunner }),
         createGlobalSearchAdapter({ transport: createSyncGlobalSearchTransport() }),
       ],
@@ -1335,7 +1374,7 @@ export async function composeP1Research({
         workDir,
         priorState: existing,
         planHash: expectedPlanHash,
-        currentConfigFingerprint: configFingerprint(config),
+        currentConfigFingerprint: configFingerprint(identityConfig),
       })
       : { ok: false, reason: 'not_resuming' };
     // The re-entry proof has now been made (or was never applicable). From here
@@ -1476,7 +1515,7 @@ export async function composeP1Research({
           plannedAttemptsBudgetCount: computePlannedAttemptCount(liveCoverage),
           // Invalid policy reaches the original strict gate without numeric coercion.
           maxQueryBudget: Number.isInteger(targetedBudget) && targetedBudget > 0
-            ? Math.min(targetedBudget, resolveRoundControllerConfig(config).maxQueryBudget) : targetedBudget,
+            ? Math.min(targetedBudget, resolveRoundControllerConfig(roundConfig).maxQueryBudget) : targetedBudget,
           executionAllowed,
           runTerminationReason,
         });
@@ -1492,13 +1531,16 @@ export async function composeP1Research({
         // Explicit deterministic routes: every registered search channel, in
         // registry order — the same list recorded as plannedRoutes in the ledger.
         channels: plannedRoutes.map((r) => ({ providerId: r.providerId })),
-        config, journal,
+        config: roundConfig, journal,
         // F.6.1: additive; the controller adds this to the planned half it derives
         // from `coverageState.retrieval`, giving the contract's four-term sum.
         targetedAttempts: priorTargetedAttempts,
         targetedOnContinue: targetedSubphase === null ? null : ({ coverageState: liveCoverage, pool: livePool }) =>
           invokeTargeted(liveCoverage, livePool, true),
       });
+      if (source === 'web' && loop.coverageState.retrieval.providerFailures.length > 0) {
+        return persistFailure(CFC_RETRIEVAL_FAILED, '网页检索未完成，已停止后续抓取。请检查网页登录或验证状态。');
+      }
       if (loop.pool === null || loop.decision === DECISION_PROVIDER_FAILURE) {
         return persistFailure(CFC_RETRIEVAL_FAILED, `retrieval ended without a candidate pool (decision=${String(loop.decision)}, stopReason=${String(loop.stopReason)})`);
       }
@@ -1634,7 +1676,7 @@ export async function composeP1Research({
     }
 
     if (selection === null) {
-      selection = applySourceGroupSelection({ coverageState, pool, plan, workDir, journal,
+      selection = applySourceGroupSelection({ coverageState, pool, plan, workDir, journal, maxGroupAnswers,
         clarification: clarificationAdmission?.input.clarification ?? null });
       if (selection.clarificationRequired) {
         let request;
@@ -1728,6 +1770,8 @@ export async function composeP1Research({
         modelDir: process.env.P1_T10_ONNX_MODEL_DIR ?? path.join(RO_ROOT, 'models-bge-base-zh-v1.5'),
       }),
       fail: (code, details) => { throw new CoverageIntegrationError(code, details ?? code); },
+      searchTitles: searchTitlesFromPool(pool),
+      onTitleFallback: (groupId) => appendEvent(workDir, { event: 'group_title_fallback', groupId, source: 'search_result' }),
     });
 
     const corpus = selectResearchCorpusWithCoverage({
@@ -1759,6 +1803,12 @@ export async function composeP1Research({
     const analysis = await analyzeSelectedCorpus({
       coverageState, corpusArtifact: corpus.corpusArtifact, manifest: execution.manifest,
       planHash: expectedPlanHash, runtime: effectiveRuntime, workDir, journal,
+      analysisMode, analysisOptions: effectiveAnalysisOptions ?? {},
+      finalMergeLimit,
+      checkpoints: chunkedCheckpoints?.open({
+        runId, runtimeKey, planHash: expectedPlanHash, config: state.configFingerprint,
+        sources: corpus.corpusArtifact.corpus.groups.map(g => [g.groupId, g.selectedSourceRefs.map(r => r.canonicalSourceId)]),
+      }),
     });
     coverageState = analysis.coverageState;
     writeArtifact(workDir, PER_GROUP_CLAIMS_FILENAME, analysis.seamCArtifact);
@@ -1901,6 +1951,9 @@ export async function composeP1Research({
 
     return { ok: true, result, runId, planHash: expectedPlanHash };
   } catch (error) {
+    if (requestBudget?.exhausted) {
+      return persistFailure('request_budget_exhausted', '本次模型请求已达上限，未发送下一次请求');
+    }
     if (error instanceof CoverageIntegrationError) {
       return persistFailure(error.code, error.message);
     }

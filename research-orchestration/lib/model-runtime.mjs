@@ -44,7 +44,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveDeepSeekCredential } from '../../corpus-anthology/lib/deepseek-tool-less.mjs';
-import { CLAIMS_SYSTEM_PROMPT, SYNTHESIS_SYSTEM_PROMPT } from './research-prompts.mjs';
+import { CLAIMS_SYSTEM_PROMPT, MAP_CLAIMS_SYSTEM_PROMPT, MERGE_CLAIMS_SYSTEM_PROMPT, SYNTHESIS_SYSTEM_PROMPT } from './research-prompts.mjs';
 
 export const DEFAULT_MODEL_SPEC = 'deepseek/deepseek-v4-pro';
 export const MODEL_API_KEY_ENV = 'RESEARCH_MODEL_API_KEY';
@@ -61,6 +61,9 @@ export const MAX_RETRY_DELAY_MS = 120_000;
 export const QUICK_RETRY_MS = 1_000;
 export const CUSTOM_CONTEXT_WINDOW = 200_000;
 export const CUSTOM_MAX_TOKENS = 32_768;
+/** Output budgets for calls whose output grows with the input (chunked analysis, synthesis). */
+export const BATCH_MAX_TOKENS = 16_384;
+export const LARGE_OUTPUT_MAX_TOKENS = 32_768;
 
 const RUNTIME_SUFFIX = '-api-tool-less';
 const COMMANDCODE_PROVIDER = 'commandcode';
@@ -397,7 +400,8 @@ function readKeyFile(dir) {
  *   2. DeepSeek only: DEEPSEEK_API_KEY / .deepseek_api_key (existing contract)
  *   3. .model_api_key (0600) in cwd, then the repo root
  *   4. none → built-in providers fall back to pi-ai's own env vars
- *      (OPENAI_API_KEY, MOONSHOT_API_KEY, ...); custom endpoints go keyless.
+ *      (OPENAI_API_KEY, MOONSHOT_API_KEY, ...). The CLI selects credentials
+ *      separately for explicit custom endpoints (runtime-selection.mjs).
  */
 export function resolveModelApiKey({ provider, custom = false, env = process.env, cwd = process.cwd(), repoRoot = REPO_ROOT } = {}) {
   const fromEnv = typeof env[MODEL_API_KEY_ENV] === 'string' ? env[MODEL_API_KEY_ENV].trim() : '';
@@ -518,7 +522,7 @@ const realSleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); })
  * @param {object} [options]
  * @param {string} [options.spec]           `<provider>/<model-id>` (default DEFAULT_MODEL_SPEC)
  * @param {string} [options.baseUrl]        OpenAI-compatible endpoint (custom provider)
- * @param {string} [options.apiKey]         explicit key (tests); otherwise resolveModelApiKey
+ * @param {string|null} [options.apiKey]    explicit credential or null; otherwise resolveModelApiKey
  * @param {Function} [options.fetchImpl]    HTTP transport passed to pi-ai (tests inject fakes)
  * @param {object} [options.models]         pre-built pi-ai Models collection (tests)
  * @param {Array}  [options.usageSink]      receives one non-sensitive usage record per call
@@ -535,6 +539,8 @@ export async function createModelRuntime({
   fetchImpl = undefined,
   models: injectedModels = null,
   usageSink = null,
+  batchMaxTokens = BATCH_MAX_TOKENS,
+  requestBudget = null,
   idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
   totalTimeoutMs = DEFAULT_TOTAL_TIMEOUT_MS,
   maxAttempts = DEFAULT_MAX_ATTEMPTS,
@@ -554,11 +560,15 @@ export async function createModelRuntime({
   // not be read), and persisting the value or a digest of it is equally unsafe.
   assertNoCredentialProfile(declaredCredentialProfileLabel({ profile: credentialProfile, env }));
   const key = apiKey !== undefined ? apiKey : resolveModelApiKey({ provider, custom, env, cwd }).key;
+  const keylessLocal = custom && !key && LOOPBACK_HOSTS.has(new URL(endpoint).hostname);
+  // The OpenAI client requires a nonempty constructor key even for local
+  // servers. Remove its placeholder before any HTTP transport sees it.
   function transport(url, init) {
     const options = { ...init, redirect: 'error' };
-    if (commandcodeSessionId) {
+    if (keylessLocal || commandcodeSessionId) {
       options.headers = new Headers(init?.headers);
-      options.headers.set(COMMANDCODE_SESSION_HEADER, commandcodeSessionId);
+      if (keylessLocal) options.headers.delete('authorization');
+      if (commandcodeSessionId) options.headers.set(COMMANDCODE_SESSION_HEADER, commandcodeSessionId);
     }
     return (fetchImpl ?? fetch)(url, options);
   }
@@ -566,17 +576,16 @@ export async function createModelRuntime({
   const tuning = requestTuning({ provider, custom });
   const identity = runtimeIdentityFor({ provider, modelId });
 
-  async function once({ system, user, maxTokens }) {
+  async function once({ system, user, maxTokens, started }) {
     const controller = new AbortController();
     let idle = setTimeout(() => controller.abort(), idleTimeoutMs);
     const total = setTimeout(() => controller.abort(), totalTimeoutMs);
-    const started = Date.now();
     try {
       const stream = models.stream(model, {
         systemPrompt: system,
         messages: [{ role: 'user', content: user, timestamp: started }],
       }, {
-        ...(key ? { apiKey: key } : {}),
+        ...(key || keylessLocal ? { apiKey: key || 'local-no-auth' } : {}),
         fetch: transport,
         signal: controller.signal,
         maxRetries: 0,
@@ -587,28 +596,39 @@ export async function createModelRuntime({
         clearTimeout(idle);
         idle = setTimeout(() => controller.abort(), idleTimeoutMs);
       }
-      return { msg: await stream.result(), ms: Date.now() - started };
+      return await stream.result();
     } finally {
       clearTimeout(idle);
       clearTimeout(total);
     }
   }
 
-  function record(label, msg, ms, attempt) {
+  function record(label, msg, ms, attempt, failure) {
     if (!Array.isArray(usageSink)) return;
-    const u = msg?.usage ?? {};
+    // A provider error or a stream without usage can carry all-zero defaults.
+    // There was an attempt, but that is not evidence of a free request.
+    const raw = msg?.usage;
+    const u = raw?.input > 0 || raw?.output > 0 || raw?.totalTokens > 0 ? raw : {};
     usageSink.push({
       label,
       provider,
       model: modelId,
       attempt,
-      ok: msg?.stopReason === 'stop',
+      ok: failure === null,
+      failure,
       inputTokens: Number.isFinite(u.input) ? u.input : null,
       outputTokens: Number.isFinite(u.output) ? u.output : null,
       totalTokens: Number.isFinite(u.totalTokens) ? u.totalTokens : null,
-      costUsd: Number.isFinite(u.cost?.total) ? u.cost.total : null,
+      costUsd: !custom && Number.isFinite(u.cost?.total) ? u.cost.total : null,
       ms,
     });
+  }
+
+  function requireBudget() {
+    if (requestBudget && requestBudget.used >= requestBudget.limit) {
+      requestBudget.exhausted = true;
+      throw new ModelRuntimeError('request_budget_exhausted', 'model request budget exhausted');
+    }
   }
 
   /** One validated text completion, with bounded retries; parse() may reject the text. */
@@ -618,10 +638,13 @@ export async function createModelRuntime({
     }
     let last = 'unknown';
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      let outcome;
+      // Reserve before yielding; a local refusal must not create a usage row.
+      requireBudget();
+      if (requestBudget) requestBudget.used++;
+      const started = Date.now();
+      let outcome, msg;
       try {
-        const { msg, ms } = await once({ system, user, maxTokens });
-        record(label, msg, ms, attempt);
+        msg = await once({ system, user, maxTokens, started });
         const toolCall = (msg.content ?? []).some((b) => b?.type === 'toolCall');
         if (msg.stopReason !== 'stop' || toolCall) {
           outcome = toolCall ? { kind: 'tool_call', retry: false } : classifyFailure(msg);
@@ -639,9 +662,12 @@ export async function createModelRuntime({
         }
       } catch {
         outcome = { kind: 'transport', retry: true };
+      } finally {
+        record(label, msg, Date.now() - started, attempt, outcome?.kind ?? null);
       }
       last = outcome.kind;
       if (!outcome.retry || attempt === maxAttempts) break;
+      requireBudget();
       await sleep(retryDelayMs(attempt, outcome));
     }
     throw new ModelRuntimeError('runtime_unavailable',
@@ -668,9 +694,17 @@ export async function createModelRuntime({
     analyze({ projection }) {
       return complete({ system: CLAIMS_SYSTEM_PROMPT, user: String(projection ?? ''), label: 'analyze' }, parseJsonObject);
     },
+    /** Chunked T13 (P4): claims for one batch of a group's sources (T13 validates). */
+    analyzeBatch({ projection }) {
+      return complete({ system: MAP_CLAIMS_SYSTEM_PROMPT, user: String(projection ?? ''), maxTokens: batchMaxTokens, label: 'analyze_batch' }, parseJsonObject);
+    },
+    /** Chunked T13 (P4): proposed partition of a group's batch claims (T13 validates). */
+    mergeClaims({ claims }) {
+      return complete({ system: MERGE_CLAIMS_SYSTEM_PROMPT, user: JSON.stringify({ claims }), maxTokens: LARGE_OUTPUT_MAX_TOKENS, label: 'merge' }, parseJsonObject);
+    },
     /** T14 seam: proposition families over aggregated claims (T14 validates). */
     synthesize({ claims }) {
-      return complete({ system: SYNTHESIS_SYSTEM_PROMPT, user: JSON.stringify({ claims }), label: 'synthesize' }, parseJsonObject);
+      return complete({ system: SYNTHESIS_SYSTEM_PROMPT, user: JSON.stringify({ claims }), maxTokens: LARGE_OUTPUT_MAX_TOKENS, label: 'synthesize' }, parseJsonObject);
     },
   };
   return Object.freeze(runtime);
