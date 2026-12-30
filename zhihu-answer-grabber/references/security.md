@@ -13,14 +13,14 @@
 
 **Cookie（抓取必需，需包含 `z_c0` 与 `d_c0`）：**
 
-1. 用浏览器登录 zhihu.com。
-2. 打开开发者工具 → Application（应用）→ Cookies → `https://www.zhihu.com`。
-3. 复制完整 Cookie 到项目目录的 `zhihu_cookie.txt`（或设置环境变量 `ZHIHU_COOKIE`）。
-4. 全程在本地完成，无需把 Cookie 发给任何人。
+1. 运行 `node "<SKILL_ROOT>/scripts/zhigrab.mjs" login`，在独立的知乎窗口本人扫码，不向 Agent 提供任何凭据。
+2. 登录成功后浏览器自行保存登录状态，工具关闭并重新打开专用配置进行本地检查。默认目录 `~/.zhigrab/.browser-profile`，或 `ZAG_CONFIG_DIR` 下的 `.browser-profile`，仅供本人使用，禁止上传、共享或提交。
+3. 现有环境变量、本地文件和 zhihu-cli 配置仍优先。不会读取或改写日常浏览器的登录状态，也不会将新会话导出为明文 Cookie 文件。
 
-**Access Secret（仅 search 需要）：**
+**Access Secret（仅开放平台搜索需要）：**
 
 - 在知乎开放平台个人中心获取，保存到 `zhihu_secret.txt`（或环境变量 `ZHIHU_SECRET`）。
+- `search --search-source web` 使用扫码保存的独立浏览器，只读搜索页可见问题。遇到 403、验证页或限流时停止，不切换接口、账号或浏览器绕过限制。
 
 **验证配置是否就绪：**
 

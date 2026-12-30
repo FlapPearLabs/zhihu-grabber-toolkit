@@ -10,6 +10,7 @@
     "src",
     "scripts",
     "test",
+    "test-support",
     "agents",
     "references",
     "SKILL.md",
@@ -28,6 +29,7 @@
     "@playwright/test": "^1.62.1"
   },
   "dependencies": {
-    "parse5": "^8.0.1"
+    "parse5": "^8.0.1",
+    "playwright-core": "1.62.1"
   }
 }

@@ -13,6 +13,7 @@
  */
 import { buildQuestionInfoUrl, humanDelay, requestJson } from './http.js';
 import { loadConfig } from './config.js';
+import { withCaptureSession } from './browser-login.js';
 
 /**
  * 对最终 candidates 逐个做 question-info enrichment。
@@ -56,15 +57,14 @@ export async function enrichAnswerCounts(candidates, config, { delay = humanDela
  * @returns {Promise<Array<object>>} 带 answerCount 的候选数组
  */
 export async function applyAnswerCountEnrichment(candidates, { loadConfigImpl = loadConfig, delay } = {}) {
-  let config = null;
+  const unavailable = () => candidates.map(c => ({ ...c, answerCount: null }));
   try {
-    config = loadConfigImpl();
+    return await withCaptureSession(
+      config => config ? enrichAnswerCounts(candidates, config, { delay }) : unavailable(),
+      loadConfigImpl, false,
+    );
   } catch {
-    // Cookie 不可用不是 search 失败：仅 enrichment 降级
-    config = null;
+    // 搜索不依赖网页授权。预检失败时不启动交互登录，不伪造回答数。
+    return unavailable();
   }
-  if (!config) {
-    return candidates.map((c) => ({ ...c, answerCount: null }));
-  }
-  return enrichAnswerCounts(candidates, config, { delay });
 }

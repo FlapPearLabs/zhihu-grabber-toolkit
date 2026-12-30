@@ -8,7 +8,7 @@
  *   - cookie_usable: true|false       # 存在且可被 loader 使用（无 symlink/权限/缺字段问题）
  *   - secret_configured: true|false
  *   - secret_usable: true|false
- *   - config_source: env|local_file|user_config|none
+ *   - config_source: env|local_file|user_config|browser|none
  *   - cookie_error: none|missing|symlink|permission|missing_z_c0|missing_d_c0|unreadable
  *   - secret_error: none|missing|symlink|permission|unreadable
  *
@@ -19,9 +19,9 @@
  *   node scripts/preflight.mjs --json      # 机器可读（单一 JSON 文档）
  */
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { getCliConfigPath, parseCookieHeader } from '../src/config.js';
+import { hasProfile, openProfile, closeProfile, LoginError } from '../src/browser-login.js';
 
 function configDir() {
   return process.env.ZAG_CONFIG_DIR ? path.resolve(process.env.ZAG_CONFIG_DIR) : process.cwd();
@@ -67,7 +67,7 @@ function readFileSafe(file) {
   }
 }
 
-function main() {
+async function main() {
   const jsonMode = process.argv.includes('--json');
   const dir = configDir();
   const cookieFile = path.join(dir, 'zhihu_cookie.txt');
@@ -77,7 +77,7 @@ function main() {
   const cookieEnv = hasEnv('ZHIHU_COOKIE');
   const cookieFileExists = fs.existsSync(cookieFile);
   const cliConfigExists = fs.existsSync(cliConfig);
-  const cookieConfigured = cookieEnv || cookieFileExists || cliConfigExists;
+  let cookieConfigured = cookieEnv || cookieFileExists || cliConfigExists;
 
   const secretEnv = hasEnv('ZHIHU_SECRET');
   const secretFileExists = fs.existsSync(secretFile);
@@ -165,6 +165,21 @@ function main() {
     }
   }
 
+  if (cookieError === 'missing' && hasProfile()) {
+    configSource = 'browser';
+    try {
+      const context = await openProfile();
+      if (context) {
+        await closeProfile(context);
+        cookieConfigured = true;
+        cookieUsable = true;
+        cookieError = 'none';
+      }
+    } catch (error) {
+      cookieError = error instanceof LoginError ? error.errorType : 'unreadable';
+    }
+  }
+
   // —— Secret 可用性（与 resolveSecret 的优先级一致：env → 本地文件） ——
   if (secretEnv) {
     secretUsable = true;
@@ -207,4 +222,4 @@ function main() {
   console.log(`secret_error: ${secretError}`);
 }
 
-main();
+await main();

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * zhigrab — zhihu-answer-grabber 的 Agent 统一入口。
- * 用法: node zhigrab.mjs <grab|batch|search|status> [参数...]
+ * 用法: node zhigrab.mjs <login|grab|batch|search|status> [参数...]
  * 环境变量: ZAG_DIR 可覆盖工具目录（默认指向已安装位置）
  */
 import { execFileSync } from 'node:child_process';

@@ -11,6 +11,8 @@ export class ConfigError extends Error {
   }
 }
 
+export class MissingLogin extends ConfigError {}
+
 export function getCliConfigPath() {
   return process.env.ZHIHU_CLI_CONFIG
     || process.env.ZHIHU_CREATOR_CONFIG
@@ -61,7 +63,7 @@ function buildConfigFromCookies(cookies, extra = {}) {
 export function loadZhihuCliConfig() {
   const configPath = getCliConfigPath();
   if (!fs.existsSync(configPath)) {
-    throw new ConfigError(`未找到 zhihu-cli 配置 ${configPath}\n请先在本机执行: zhihu-cli login --qrcode 完成登录，或改用 Cookie 方式（ZHIHU_COOKIE / zhihu_cookie.txt）`);
+    throw new MissingLogin('没有可用登录状态，请在本机运行 zhigrab login，再用 preflight.mjs --json 检查。');
   }
   try {
     assertSafeCredentialFile(configPath);
@@ -101,7 +103,13 @@ export function loadConfig() {
   return loadZhihuCliConfig();
 }
 
-/** 官方开放平台 Access Secret（仅 search 功能需要） */
+// Source selection only. A configured but unusable key must not silently
+// switch the run to another account or search provider.
+export function hasSearchSecret() {
+  return Boolean(process.env.ZHIHU_SECRET?.trim()) || fs.existsSync(path.join(configDir(), 'zhihu_secret.txt'));
+}
+
+/** 官方开放平台 Access Secret（仅官方搜索需要） */
 export function resolveSecret() {
   if (process.env.ZHIHU_SECRET && process.env.ZHIHU_SECRET.trim()) {
     return process.env.ZHIHU_SECRET.trim();
@@ -112,5 +120,5 @@ export function resolveSecret() {
     const value = fs.readFileSync(file, 'utf8').trim();
     if (value) return value;
   }
-  throw new ConfigError('缺少 Access Secret：请设置环境变量 ZHIHU_SECRET 或在当前目录放置 zhihu_secret.txt（search 功能需要）');
+  throw new ConfigError('缺少官方搜索 Access Secret：请设置 ZHIHU_SECRET 或在凭据目录放置 zhihu_secret.txt。');
 }

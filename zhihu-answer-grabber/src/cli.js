@@ -3,20 +3,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadConfig, resolveSecret, ConfigError } from './config.js';
+import { loadConfig, resolveSecret, ConfigError, MissingLogin } from './config.js';
+import { openProfile, closeProfile, LoginError, withCaptureSession } from './browser-login.js';
 import { grabAll, normalizeQuestionInput } from './grabber.js';
 import { renderAnswers } from './render.js';
 import { searchQuestions, extractQuestionId } from './official.js';
+import { chooseSearchSource, searchWeb } from './web-search.js';
 import { verifyOutput } from './verifier.js';
 import { machineArtifacts } from './machine-paths.js';
 import { applyAnswerCountEnrichment } from './search-answer-count.js';
 
-const HELP = `zhigrab — 知乎回答抓取工具（用你自己的 zhihu-cli 登录态）
+const HELP = `zhigrab — 知乎回答抓取工具
 
 用法:
+  zhigrab login                                  打开知乎登录页，本人扫码后自动保存专用浏览器登录状态
   zhigrab grab <问题链接或ID> [--comments] [--out-dir <dir>]  抓取单个问题的全部回答（支持断点续传）；--comments 追加 Top3 一级热评（默认关闭）
   zhigrab batch <file.txt> [--out-dir <dir>]     每行一个问题链接/ID，批量顺序抓取
-  zhigrab search <关键词> [--grab]               用官方开放平台搜索问题；--grab 直接抓第一个结果（人类模式）
+  zhigrab search <关键词> [--grab]               搜索问题；--grab 直接抓第一个结果（人类模式）
+    --search-source auto|web|official            自动、已登录网页或官方开放平台
   zhigrab status [--out-dir <dir>]               查看产物目录下的抓取与验收状态
 
 通用选项:
@@ -27,7 +31,8 @@ const HELP = `zhigrab — 知乎回答抓取工具（用你自己的 zhihu-cli �
   1) 环境变量 ZHIHU_COOKIE = 浏览器里复制的一整串 cookie
   2) 凭据目录 zhihu_cookie.txt（默认当前目录，可用 ZAG_CONFIG_DIR 指定）
   3) ~/.zhihu-cli/config.json（zhihu-cli 登录产物）
-Access Secret:  环境变量 ZHIHU_SECRET 或凭据目录 zhihu_secret.txt（search 需要）
+  4) zhigrab login 保存的专用浏览器会话（交互抓取缺失时自动打开；ZAG_AUTO_LOGIN=0 关闭）
+Access Secret:  仅官方搜索需要。未配置时，auto 优先使用 login 保存的专用浏览器。
 
 状态语义:
   captured     抓取阶段结束（产物已写入，但尚未验收）
@@ -54,9 +59,14 @@ function parseArgs(argv) {
   const comments = argv.includes('--comments');
   const positional = [];
   let outDir = 'out';
+  let searchSource;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--json' || a === '--comments') continue;
+    if (a === '--search-source') {
+      searchSource = argv[++i] ?? '';
+      continue;
+    }
     if (a === '--out-dir') {
       outDir = argv[i + 1] || 'out';
       i += 1;
@@ -68,7 +78,7 @@ function parseArgs(argv) {
     }
     positional.push(a);
   }
-  return { json, comments, outDir, positional };
+  return { json, comments, outDir, positional, searchSource };
 }
 
 /** 输出单个 JSON 文档到 stdout（机器契约） */
@@ -226,7 +236,7 @@ async function cmdBatch(config, file, { outDir = 'out', json = false, inputs = n
  * deps 仅供测试注入（默认即生产实现，不改变生产语义）：
  *   resolveSecretImpl / searchQuestionsImpl / enrichmentImpl / loadConfigImpl / cmdGrabImpl
  */
-async function cmdSearch(keyword, { grab = false, json = false, outDir = 'out', deps = {} } = {}) {
+async function cmdSearch(keyword, { grab = false, json = false, outDir = 'out', source = 'official', deps = {} } = {}) {
   const {
     resolveSecretImpl = resolveSecret,
     searchQuestionsImpl = searchQuestions,
@@ -235,15 +245,15 @@ async function cmdSearch(keyword, { grab = false, json = false, outDir = 'out', 
     cmdGrabImpl = cmdGrab,
     enrichmentOptions = {},
   } = deps;
-  const secret = resolveSecretImpl();
-  if (!json) log(`▶ 官方平台搜索「${terminalSafe(keyword)}」…`);
-  const items = await searchQuestionsImpl(keyword, secret);
+  const web = source === 'web';
+  if (!json) log(`▶ ${web ? '已登录网页' : '官方平台'}搜索「${terminalSafe(keyword)}」…`);
+  const items = web ? await searchWeb(keyword) : await searchQuestionsImpl(keyword, resolveSecretImpl());
   const questions = items
     .map((it) => ({ id: extractQuestionId(it), title: it.Title, type: it.ContentType }))
     .filter((it) => it.id);
   if (questions.length === 0) {
     if (json) {
-      emitJson({ schemaVersion: 1, ok: true, command: 'search', query: keyword, candidates: [] });
+      emitJson({ schemaVersion: 1, ok: true, command: 'search', source, query: keyword, candidates: [] });
     } else {
       log('未找到相关问题');
     }
@@ -261,9 +271,9 @@ async function cmdSearch(keyword, { grab = false, json = false, outDir = 'out', 
   // 只对最终 candidates enrichment（dedupe/slice 丢弃的 Item 不发请求）；
   // Cookie 不可用 → 整体降级 answerCount=null，search 仍成功；
   // 单候选失败 → 该候选 null，search 继续。
-  const candidates = await enrichmentImpl(base, { loadConfigImpl, ...enrichmentOptions });
+  const candidates = web ? base : await enrichmentImpl(base, { loadConfigImpl, ...enrichmentOptions });
   if (json) {
-    emitJson({ schemaVersion: 1, ok: true, command: 'search', query: keyword, candidates });
+    emitJson({ schemaVersion: 1, ok: true, command: 'search', source, query: keyword, candidates });
     return { candidates };
   }
   log(`找到 ${unique.length} 个相关话题/问题：`);
@@ -271,8 +281,7 @@ async function cmdSearch(keyword, { grab = false, json = false, outDir = 'out', 
   if (grab) {
     const first = unique[0];
     log(`\n--grab 已指定（人类模式），抓取第一个结果（ID=${first.id}）…`);
-    const config = loadConfigImpl();
-    await cmdGrabImpl(config, first.id, { outDir }); // P2-1: 透传 --out-dir
+    await withCaptureSession(config => cmdGrabImpl(config, first.id, { outDir }), loadConfigImpl);
   }
   return { candidates };
 }
@@ -408,6 +417,7 @@ function sanitizeDisplayPaths(value) {
 
 /** 机器输出使用的公共错误消息：ConfigError 不给内部诊断细节，只引导 preflight */
 function publicErrorMessage(error) {
+  if (error instanceof LoginError || error instanceof MissingLogin) return error.message;
   if (error instanceof ConfigError) {
     return '本地凭据配置不可用；请运行 preflight.mjs --json 查看错误类型，并按提示在本机修复。';
   }
@@ -415,33 +425,41 @@ function publicErrorMessage(error) {
 }
 
 async function main() {
-  const { json, comments, outDir, positional } = parseArgs(process.argv.slice(2));
+  const { json, comments, outDir, positional, searchSource } = parseArgs(process.argv.slice(2));
   const [cmd, arg1, ...rest] = positional;
   if (!cmd || cmd === '--help' || cmd === '-h') {
     process.stdout.write(HELP);
     return;
   }
   try {
+    if (searchSource !== undefined && cmd !== 'search') throw invalidInput('--search-source 仅用于 search');
+    if (searchSource !== undefined && !['auto', 'web', 'official'].includes(searchSource)) {
+      throw invalidInput('--search-source 仅支持 auto、official、web');
+    }
     // V2 Phase 4（Spec §15.8）：--comments 只允许 command = grab。
     // batch / search / status + --comments → 静态 invalid_input，先于 loadConfig /
     // resolveSecret / 任何网络访问 / capture side effect；不产生任何 comments 请求。
     if (comments && cmd !== 'grab') {
       throw invalidInput('--comments 仅支持 grab 命令');
     }
-    if (cmd === 'grab') {
+    if (cmd === 'login') {
+      if (process.argv.slice(2).some(arg => arg !== '--json' && arg !== 'login') || arg1) throw invalidInput('login 仅支持 --json');
+      const context = await openProfile({ login: true });
+      await closeProfile(context);
+      if (json) emitJson({ schemaVersion: 1, ok: true, command: 'login', source: 'browser' });
+      else log('✓ 知乎登录状态已在本机专用浏览器保存，可用于抓取。搜索仍需独立的开放平台授权。');
+    } else if (cmd === 'grab') {
       if (!arg1) throw invalidInput('grab 需要一个参数：问题链接或 ID');
       const qid = parseQuestionId(arg1); // 静态校验先于凭据检查（P1-2）
-      const config = loadConfig();
-      await cmdGrab(config, qid, { outDir, json, comments });
+      await withCaptureSession(config => cmdGrab(config, qid, { outDir, json, comments }));
     } else if (cmd === 'batch') {
       if (!arg1) throw invalidInput('batch 需要一个参数：批量文件路径');
       const inputs = readBatchInputs(arg1); // 静态校验先于凭据检查（P1-2）
-      const config = loadConfig();
-      const r = await cmdBatch(config, arg1, { outDir, json, inputs });
+      const r = await withCaptureSession(config => cmdBatch(config, arg1, { outDir, json, inputs }));
       if (r.failed.length > 0) process.exitCode = 1;
     } else if (cmd === 'search') {
       if (!arg1) throw invalidInput('search 需要一个参数：关键词');
-      await cmdSearch(arg1, { grab: rest.includes('--grab'), json, outDir });
+      await cmdSearch(arg1, { grab: rest.includes('--grab'), json, outDir, source: chooseSearchSource(searchSource) });
     } else if (cmd === 'status') {
       await cmdStatus({ outDir, json });
     } else {

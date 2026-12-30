@@ -145,13 +145,17 @@ export async function requestJson(config, url, { retries = 2, referer, timeoutMs
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     let response;
     try {
-      response = await fetch(target, {
+      response = config.browserGet ? await config.browserGet(target, { referer, timeoutMs, retries }) : await fetch(target, {
         method: 'GET',
         headers: buildSignedHeaders(config, target, { referer }),
         redirect: 'manual',
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
+      if (config.browserGet) {
+        if (error?.name === 'ConfigError') throw error;
+        throw new HttpError('浏览器会话网络请求失败，请检查网络后重试。', { url: target });
+      }
       lastError = error;
       if (attempt < retries) {
         await new Promise((r) => setTimeout(r, backoffDelay(attempt, null)));
@@ -189,7 +193,7 @@ export async function requestJson(config, url, { retries = 2, referer, timeoutMs
     } else if (response.status === 403) {
       hint = '知乎返回 HTTP 403。请求被服务器拒绝；可能涉及凭据、签名协议、请求上下文、账号权限或风控，具体原因尚未确定。';
     }
-    throw new HttpError(`知乎请求失败: HTTP ${response.status}${parsed?.message ? ` ${parsed.message}` : ''}${hint ? `；${hint}` : ''}`, {
+    throw new HttpError(`知乎请求失败: HTTP ${response.status}${hint ? `；${hint}` : ''}`, {
       status: response.status,
       url: target,
       snippet: parsed ? JSON.stringify(parsed).slice(0, 300) : text.slice(0, 300),

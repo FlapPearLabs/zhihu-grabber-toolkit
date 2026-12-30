@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isolatedEnv } from '../test-support/isolated-env.mjs';
 
 const CLI = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 
@@ -12,7 +13,7 @@ function runCli(args, opts = {}) {
   return spawnSync(process.execPath, [CLI, ...args], {
     encoding: 'utf8',
     cwd: opts.cwd || process.cwd(),
-    env: { ...process.env, ...(opts.env || {}) },
+    env: isolatedEnv(opts.env),
     timeout: 30_000,
   });
 }
@@ -112,7 +113,7 @@ test('P1-INT-3: status --json stdout 纯净（单一合法 JSON，无人类日�
   assert.ok(!r.stdout.includes('▶'), 'stdout 不应含进度符号');
 });
 
-test('P1-INT-3: search 无 secret → 结构化错误 JSON', () => {
+test('P1-INT-3: search 无 secret 和专用登录 → 结构化错误 JSON', () => {
   const r = runCli(['search', 'codex', '--json'], { env: { PATH: process.env.PATH, ZHIHU_SECRET: '' } });
   const parsed = JSON.parse(r.stdout);
   assert.equal(parsed.ok, false);

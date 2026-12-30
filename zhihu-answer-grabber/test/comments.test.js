@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isolatedEnv } from '../test-support/isolated-env.mjs';
 import { buildCommentsUrl } from '../src/http.js';
 import { richHtmlToMarkdown } from '../src/rich-renderer.js';
 import {
@@ -18,11 +19,10 @@ import {
 
 const CLI = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 
-function runCli(args, opts = {}) {
+function runCli(args) {
   return spawnSync(process.execPath, [CLI, ...args], {
     encoding: 'utf8',
-    cwd: opts.cwd || process.cwd(),
-    env: { ...process.env, ...(opts.env || {}) },
+    env: isolatedEnv(),
     timeout: 30_000,
   });
 }
@@ -438,11 +438,6 @@ test('G-D: selected success → replace；explicit zero → []', async () => {
 // ===== H. CLI =====
 
 test('H: batch/search/status + --comments → static invalid_input（先于凭据）', () => {
-  const noCred = {
-    PATH: process.env.PATH,
-    ZAG_CONFIG_DIR: path.join(os.tmpdir(), 'zhihu-nope-a'),
-    ZHIHU_CLI_CONFIG: path.join(os.tmpdir(), 'zhihu-nope-b'),
-  };
   const cases = [
     ['batch', 'x.txt', '--comments', '--json'],
     ['search', 'kw', '--comments', '--json'],
@@ -450,7 +445,7 @@ test('H: batch/search/status + --comments → static invalid_input（先于凭�
     ['search', 'kw', '--grab', '--comments', '--json'],
   ];
   for (const args of cases) {
-    const r = runCli(args, { env: noCred });
+    const r = runCli(args);
     assert.equal(r.status, 1, args.join(' '));
     const parsed = JSON.parse(r.stdout);
     assert.equal(parsed.error.type, 'invalid_input', args.join(' '));
@@ -459,12 +454,7 @@ test('H: batch/search/status + --comments → static invalid_input（先于凭�
 });
 
 test('H: grab --comments 被接受（无凭据时走到 configuration_error 而非 invalid_input）', () => {
-  const noCred = {
-    PATH: process.env.PATH,
-    ZAG_CONFIG_DIR: path.join(os.tmpdir(), 'zhihu-nope-a'),
-    ZHIHU_CLI_CONFIG: path.join(os.tmpdir(), 'zhihu-nope-b'),
-  };
-  const r = runCli(['grab', '123', '--comments', '--json'], { env: noCred });
+  const r = runCli(['grab', '123', '--comments', '--json']);
   assert.equal(r.status, 1);
   const parsed = JSON.parse(r.stdout);
   assert.equal(parsed.error.type, 'configuration_error', '--comments 通过静态检查、走到凭据阶段');

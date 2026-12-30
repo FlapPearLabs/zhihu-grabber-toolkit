@@ -5,11 +5,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isolatedEnv } from '../test-support/isolated-env.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/preflight.mjs', import.meta.url));
 
 function runWithEnv(env) {
-  return spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8', env: { ...process.env, ...env } });
+  return spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8', env: isolatedEnv(env) });
 }
 
 /** 写凭据文件：POSIX 下用 0600（与 loader 的权限校验一致，避免 umask 导致 0644） */

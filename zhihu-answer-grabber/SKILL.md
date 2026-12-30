@@ -1,6 +1,6 @@
 ---
 name: zhihu-answer-grabber
-description: 抓取知乎问题回答（Agent 原生 CLI）。当用户明确提供知乎问题 URL 或纯数字问题 ID 并要求抓取/下载/获取全部回答、明确要求批量抓取多个知乎问题、明确要求通过知乎官方搜索定位问题，或另一工作流需要生成知乎原始回答语料时使用。不用于：仅讨论知乎平台、总结用户已粘贴的正文、回答一般知识、执行点赞/评论/关注等写操作。
+description: 用户要求登录知乎抓取工具、搜索知乎问题、按链接或 ID 抓取单题或批量回答，或其他工作流需要知乎原始回答语料时使用。不用于仅讨论知乎、总结已粘贴正文或点赞、评论、关注等写操作。
 metadata:
   agent_created: true
 ---
@@ -20,7 +20,7 @@ metadata:
 
 - 用户明确提供知乎问题 URL 或纯数字问题 ID，并要求抓取、下载或获取回答。
 - 用户明确要求批量抓取多个知乎问题。
-- 用户明确要求通过知乎官方搜索定位问题。
+- 用户明确要求通过知乎搜索定位问题，或本人扫码登录抓取工具。
 - 另一工作流明确需要生成知乎原始语料。
 
 **不应触发：**
@@ -30,14 +30,14 @@ metadata:
 - 用户已提供正文，只要求总结正文。
 - 用户询问一般知识。
 - 用户只提到"知乎"但没有搜索或抓取意图。
-- 用户要求点赞、评论、关注、登录或绕过验证码（本 Skill 不做写操作）。
+- 用户要求点赞、评论、关注、代填身份验证或绕过验证码。
 
 ## 前置条件：凭据安全（硬性规则）
 
 1. **绝不要求用户把完整 Cookie、Secret、Token 或登录凭证粘贴到聊天中。**
 2. **绝不把凭据写入**：对话、日志、Markdown、JSON 产物、长期记忆、临时任务报告、Git。
 3. Agent 只能通过 `<SKILL_ROOT>/scripts/preflight.mjs` 检查凭据是否已本地配置，**不得输出凭据内容**（值、长度、前缀、哈希均禁止）。
-4. 缺少凭据时：停止抓取，向用户提供本地配置说明（见 `references/security.md`），不要求用户贴出凭据。
+4. 缺少网页登录时暂停抓取；用户授权在本机扫码后，运行 `node "<SKILL_ROOT>/scripts/zhigrab.mjs" login --json`，等待用户本人在知乎页面完成验证，再复查 preflight。取消或失败后停止，绝不代填、不读取个人浏览器配置。
 5. 不得替用户打开、展示或复制凭据文件内容。
 6. 默认不修改代理环境变量；不写死任何端口、出口 IP 或网络环境判断。
 7. 遇到 401/403 时，只输出经过验证的诊断候选，不得武断归因（见 `references/security.md`）。
@@ -60,6 +60,7 @@ metadata:
 
 | 用户意图 | Agent 执行 |
 |---|---|
+| “登录知乎抓取工具” | `login --json`，本人完成扫码；成功后重新运行预检 |
 | "抓取 https://www.zhihu.com/question/123 的回答" | `grab 123 --json` |
 | "抓这个问题 ID 123456 的所有回答" | `grab 123456 --json` |
 | "批量抓这些问题"（多个链接/文件） | 逐行写入临时文件后 `batch <file> --json` |
@@ -89,7 +90,7 @@ node "<SKILL_ROOT>/scripts/preflight.mjs" --json
 }
 ```
 
-- `cookie.configured: false` → 停止抓取，按 `references/security.md` 提供本地配置说明。
+- 需要网页登录但 `cookie.configured: false` → 暂停，按上方登录流程恢复。`source: browser` 表示专用浏览器本地状态，不代表开放平台授权或服务器已接受请求。
 - `cookie.configured: true` 但 `cookie.usable: false` → 凭据存在但无法被 loader 使用（如 symlink、权限过宽、缺 `z_c0`/`d_c0`），停止抓取，按 `cookie.error` 类型修复。
 - 其余情况 → 继续。
 - 该脚本只输出布尔值与错误类型，绝不输出凭据内容（值/长度/前缀/哈希均禁止）。
@@ -100,11 +101,11 @@ node "<SKILL_ROOT>/scripts/preflight.mjs" --json
 | --- | ---: | ---: |
 | `grab <链接/ID>` | 必须 | 不需要 |
 | `batch` | 必须 | 不需要 |
-| `search` | 不需要 | 必须 |
-| `search` → `grab`（人类模式兼容） | 必须 | 必须 |
+| `search --search-source official` | 不需要 | 必须 |
+| `search --search-source web` | 必须是专用浏览器登录 | 不需要 |
 
-- 只想 `search` 时，`secret.usable` 是门；不要因为没有 Cookie 就停止搜索。
-- 只有抓取类操作（grab/batch）才要求 `cookie.usable`。
+- 默认 `auto`：已配置 Secret 时走官方搜索；未配置且有专用浏览器时走网页。需要特定来源时显式传 `--search-source`。按返回的 `source` 报告来源。
+- 网页只取可见问题候选，回答数未知不等于零。403、限流或额外验证时停止，不改用其他来源重试。
 - 若需要的字段 `usable: false`，按 `error` 类型修复后重试，**不得绕过预检继续**。
 
 ### 3. 执行抓取（机器契约）
