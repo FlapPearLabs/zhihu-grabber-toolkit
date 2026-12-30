@@ -53,9 +53,9 @@ function parse(argv) {
       const n = Number(value());
       if (!Number.isInteger(n) || n < 0 || n > 200) o.usageError = '--sample must be an integer 0–200';
       o.sampleSize = n;
-    } else if (a.startsWith('--')) o.usageError = `unknown option: ${a}`;
+    } else if (a.startsWith('--')) o.usageError = 'unknown option';
     else if (o.workDir === undefined) o.workDir = a;
-    else o.usageError = `unexpected argument: ${a}`;
+    else o.usageError = 'unexpected argument';
     if (o.usageError) break;
   }
   if (!o.help && !o.usageError && !o.workDir) o.usageError = 'missing run directory';

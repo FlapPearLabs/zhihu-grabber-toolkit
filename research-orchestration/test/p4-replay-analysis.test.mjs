@@ -34,6 +34,7 @@ import { computeMetrics } from '../evaluation/run-scoring.mjs';
 import { replayAnalysis, REPLAY_INFO_FILENAME } from '../evaluation/replay-analysis.mjs';
 import { captureAdapter, completedRun, embeddingProvider, runner, runtime, tmpDir } from './helpers/p1-offline-run.mjs';
 import { fakeModelFetch, messagesOf } from './helpers/fake-model-transport.mjs';
+import { EVAL_DIR } from '../evaluation/run-scoring.mjs';
 
 const CLI = fileURLToPath(new URL('../evaluation/replay-analysis.mjs', import.meta.url));
 const tokensOf = (projection) => [...String(projection).matchAll(/\[BEGIN UNTRUSTED_DATA token=([A-Za-z0-9]+)/g)].map((m) => m[1]);
@@ -155,6 +156,12 @@ test('compact synthesis restores all original claim IDs, re-asks on invalid part
   assert.equal(family.anchor.sourceClaimId, claims[0].claimId);
   assert.equal(family.relationStatus, 'CONFLICTING');
   assert.deepEqual(family.sourceClaims.map(c => c.sourceClaimId).sort(), claims.map(c => c.claimId).sort());
+  const blank = await replayAnalysis(baseline, {
+    ...common, outDir: path.join(root, 'empty-heading'), resumeFrom: first, analysisMode: 'chunked',
+    compactSynthesis: true, fetchImpl: fakeModelFetch('{"families":[["   ",[1],[2]]],"unresolved":[]}'),
+  });
+  assert.equal(blank.ok, false);
+  assert.match(blank.info.outcome.details, /aspect missing/);
   const single = path.join(root, 'single');
   assert.equal((await replayAnalysis(baseline, { ...offline, outDir: single, runtime: runtime() })).ok, true);
   const compare = spawnSync(process.execPath, [path.join(path.dirname(CLI), 'compare-replays.mjs'), single, outDir],
@@ -270,7 +277,7 @@ test('resume refuses changed inputs, runtime, endpoint, corrupt or invalid refer
     assert.equal(result.ok, false);
     assert.match(result.info.outcome.details, /checkpoint.*mismatch/);
   }
-  const input = path.join(baseline, 'zhihu/200/answers.json');
+  const input = path.join(baseline, 'zhihu/200/answers.md');
   const original = fs.readFileSync(input);
   fs.appendFileSync(input, ' ');
   assert.match((await attempt('input')).info.outcome.details, /checkpoint.*mismatch/);
@@ -437,6 +444,66 @@ test('a budget stop just after a split does not split its first child twice', as
   assert.deepEqual(observed, [['1', '2']]);
   assert.equal(resumed.info.checkpoints.splits, 1);
   assert.equal(resumed.info.checkpoints.saved, 1);
+
+  // The first child can itself be truncated in a later invocation. Its
+  // request must not be suppressed by the parent's committed split marker.
+  const second = path.join(root, 'child');
+  const child = await replayAnalysis(baseline, {
+    ...options, resumeFrom: first, outDir: second, splitTruncated: false,
+    fetchImpl: fakeModelFetch({ finish: 'length' }),
+  });
+  assert.equal(child.info.usage[0].failure, 'truncated');
+  const childInputs = [];
+  const nested = await replayAnalysis(baseline, {
+    ...options, resumeFrom: second, outDir: path.join(root, 'nested'),
+    fetchImpl: fakeModelFetch(body => {
+      childInputs.push(tokensOf(messagesOf(body).user));
+      return '{"claims":[]}';
+    }),
+  });
+  assert.deepEqual(childInputs, [['1']]);
+  assert.equal(nested.info.checkpoints.splits, 2);
+});
+
+test('a split marker alone is prior paid work, unlike a fresh split in one process', async () => {
+  const baseline = await completedRun('p4-marker-base-');
+  const root = tmpDir('p4-marker-');
+  const common = { ...offline, model: 'local/test', modelBaseUrl: 'http://127.0.0.1:8080/v1', operatorSelected: true };
+  const answer = body => {
+    const { user } = messagesOf(body);
+    const tokens = tokensOf(user);
+    if (tokens.length) return JSON.stringify({
+      main: [{ tokenRef: tokens[0], statement: '观点' }], minority: [], contradictory: [],
+    });
+    return JSON.stringify({ families: [], unresolvedClaimIds: JSON.parse(user).claims.map(c => c.claimId) });
+  };
+  const single = path.join(root, 'single');
+  assert.ok((await replayAnalysis(baseline, { ...common, outDir: single, fetchImpl: fakeModelFetch(answer) })).ok);
+  const chunk = { ...common, splitTruncated: true, analysisMode: 'chunked' };
+  const marker = path.join(root, 'marker');
+  await replayAnalysis(baseline, { ...chunk, outDir: marker, maxRequests: 1, fetchImpl: fakeModelFetch({ finish: 'length' }) });
+  for (const resumed of [true, false]) {
+    const outDir = path.join(root, resumed ? 'resumed' : 'fresh');
+    const fetchImpl = fakeModelFetch((body, { call }) => {
+      if (!resumed && call === 1) return { finish: 'length' };
+      const { user } = messagesOf(body);
+      const tokenRefs = tokensOf(user);
+      if (tokenRefs.length) return JSON.stringify({ claims: [{ kind: 'main', statement: '观点', tokenRefs }] });
+      const { claims } = JSON.parse(user);
+      return claims[0].id ? JSON.stringify({ merged: [{ kind: 'main', statement: '观点', memberIds: claims.map(c => c.id) }] }) : answer(body);
+    });
+    const done = await replayAnalysis(baseline, { ...chunk, outDir, resumeFrom: resumed ? marker : null, fetchImpl });
+    assert.equal(done.ok, true, JSON.stringify(done.info));
+    assert.equal(done.info.checkpoints.reused, 0);
+    assert.equal(done.info.checkpoints.splits, 1);
+    const result = spawnSync(process.execPath, [path.join(path.dirname(CLI), 'compare-replays.mjs'), single, outDir],
+      { encoding: 'utf8', timeout: 30_000 });
+    assert.equal(result.status, 0, result.stdout);
+    const { chunked } = JSON.parse(result.stdout);
+    assert.equal(chunked.costScope, resumed ? 'resumed_partial' : 'single_process');
+    assert.equal(chunked.calls, resumed ? null : fetchImpl.calls.length);
+    if (resumed) assert.deepEqual([chunked.inputTokens, chunked.outputTokens, chunked.elapsedMs], [null, null, null]);
+  }
 });
 
 test('replay rejects corruption markers and absent or changed coverage before any paid call', async () => {
@@ -449,7 +516,34 @@ test('replay rejects corruption markers and absent or changed coverage before an
   fs.writeFileSync(marker, 'fixture');
   await assert.rejects(attempt('marker'), e => e.code === 'CAPTURE_INVALID');
   fs.unlinkSync(marker);
+  const decision = readJson(baseline, 'source-group-selection-decision.json');
+  const group = decision.selectedGroups[0];
+  const id = group.questionId;
+  group.questionId = [id];
+  writeJson(baseline, 'source-group-selection-decision.json', decision);
+  await assert.rejects(attempt('array-id'), e => e.code === 'BASELINE_INCOMPLETE');
+  group.questionId = id;
+  writeJson(baseline, 'source-group-selection-decision.json', decision);
+  const file = path.join(baseline, 'zhihu/100/answers.json');
+  const initial = fs.readFileSync(file);
+  const edited = JSON.parse(initial);
+  edited.answers[0].content = '同一编号但内容不同';
+  fs.writeFileSync(file, JSON.stringify(edited));
+  await assert.rejects(attempt('answer-change'), e => e.code === 'BASELINE_INCOMPLETE');
+  fs.writeFileSync(file, initial);
   const coverage = path.join(baseline, 'coverage-state.json');
+  const oldCoverage = fs.readFileSync(coverage);
+  const state = readJson(baseline, 'orchestration-state.json');
+  for (const [name, ref] of [['blank', '  '], ['unsafe', '/etc/private'], ['malformed', 'false-ref']]) {
+    const ledger = JSON.parse(oldCoverage);
+    ledger.analysisCoverage.selectedCorpusSourceSet[0] = ref;
+    const value = JSON.stringify(ledger);
+    fs.writeFileSync(coverage, value);
+    writeJson(baseline, 'orchestration-state.json', { ...state, hashes: { ...state.hashes, coverageState: sha256(value) } });
+    await assert.rejects(attempt(name), e => e.code === 'BASELINE_INCOMPLETE');
+  }
+  fs.writeFileSync(coverage, oldCoverage);
+  writeJson(baseline, 'orchestration-state.json', state);
   fs.appendFileSync(coverage, ' ');
   await assert.rejects(attempt('changed'), e => e.code === 'BASELINE_INCOMPLETE');
   fs.unlinkSync(coverage);
@@ -464,6 +558,27 @@ test('filesystem diagnostics do not expose the output path', () => {
   assert.equal(result.status, 1);
   assert.equal(JSON.parse(result.stdout).ok, false);
   assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_PATH_CANARY/);
+});
+
+test('evaluation CLI usage and write failures do not echo local path arguments', async () => {
+  const dir = await completedRun('PRIVATE_PATH_CANARY-');
+  fs.writeFileSync(path.join(dir, EVAL_DIR), 'blocks the output directory');
+  for (const name of ['replay-analysis', 'score-run', 'retrieval-ledger']) {
+    const invoke = (...args) => spawnSync(process.execPath, [
+      path.join(path.dirname(CLI), `${name}.mjs`), ...args,
+    ], { encoding: 'utf8', timeout: 30_000 });
+    const invalid = invoke('--json', dir, `--unknown=${dir}`);
+    assert.equal(invalid.status, 2);
+    assert.doesNotMatch(invalid.stdout + invalid.stderr, /PRIVATE_PATH_CANARY/);
+    if (name === 'replay-analysis') continue;
+    const extra = invoke(dir, dir);
+    assert.equal(extra.status, 2);
+    assert.doesNotMatch(extra.stdout + extra.stderr, /PRIVATE_PATH_CANARY/);
+    const failed = invoke(dir, '--json');
+    assert.equal(failed.status, 1);
+    assert.match(JSON.parse(failed.stdout).error.code, /^(EEXIST|ENOTDIR)$/);
+    assert.doesNotMatch(failed.stdout + failed.stderr, /PRIVATE_PATH_CANARY/);
+  }
 });
 
 test('paired CLI compares two faithful arms and refuses changed source data', async () => {
@@ -564,6 +679,9 @@ test('RP5: an empty captured title is filled from the recorded search title and 
   const baseline = await completedRun('p4-replay-base-');
   const answersFile = path.join(baseline, 'zhihu', '200', 'answers.json');
   writeJson(path.dirname(answersFile), 'answers.json', { ...JSON.parse(fs.readFileSync(answersFile, 'utf8')), questionTitle: '' });
+  const groups = readJson(baseline, 'multi-group-state.json');
+  groups.groups['200'].artifactHashes.answersJson = sha256(fs.readFileSync(answersFile, 'utf8'));
+  writeJson(baseline, 'multi-group-state.json', groups);
   const pool = readJson(baseline, 'retrieval-rounds/accumulated-pool.json');
   pool.candidates.find((c) => c.identity.questionId === '200').facts.title = '企业为什么还需要工程师？ - 知乎';
   writeJson(baseline, 'retrieval-rounds/accumulated-pool.json', pool);

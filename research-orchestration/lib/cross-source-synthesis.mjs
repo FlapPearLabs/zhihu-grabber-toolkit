@@ -252,7 +252,7 @@ function validateRuntimeProposalV2(runtimeResult, recordsByClaimId) {
   for (const entry of runtimeResult.families) {
     if (!isPlainObject(entry)) return bad('family is not an object');
     const aspect = entry.aspect;
-    if (typeof aspect !== 'string' || aspect.length === 0 || aspect.length > 300 || !isBoundarySafeString(aspect)) {
+    if (typeof aspect !== 'string' || !aspect.trim() || aspect.length > 300 || !isBoundarySafeString(aspect)) {
       return bad('aspect missing, too long or unsafe');
     }
     if (!Array.isArray(entry.members) || entry.members.length === 0) return bad('family without members');

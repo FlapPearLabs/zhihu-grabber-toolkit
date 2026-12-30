@@ -663,7 +663,11 @@ export async function extractPerGroupClaimsChunked({
     try {
       result = await request();
     } catch (error) {
-      if (!checkpoint?.splitOnLength || !(error instanceof SeamCError) || !error.details?.truncated) throw error;
+      if (!checkpoint || !(error instanceof SeamCError) || !error.details?.truncated || indexes.length < 2) throw error;
+      if (!checkpoint.splitOnLength) {
+        checkpoint.markTruncated();
+        throw error;
+      }
       split();
       continue;
     }

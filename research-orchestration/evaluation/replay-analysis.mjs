@@ -40,6 +40,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { composeP1Research } from '../lib/p1-runtime-composer.mjs';
@@ -51,6 +52,8 @@ import { createChunkedCheckpoints } from './chunked-checkpoints.mjs';
 import { MAX_FINAL_MERGE_CLAIMS, MAX_MERGE_CLAIMS } from '../lib/per-group-claim-extraction.mjs';
 import { readCaptures } from '../lib/local-captures.mjs';
 import { sha256File } from '../lib/state.mjs';
+import { isCanonicalQuestionId } from '../lib/source-group-selection.mjs';
+import { validateCoverageState } from '../lib/coverage-state.mjs';
 
 export const REPLAY_INFO_FILENAME = 'replay-info.json';
 const POOL_REL = path.join('retrieval-rounds', 'accumulated-pool.json');
@@ -90,21 +93,31 @@ export function loadBaseline(baselineDir) {
   if (decision.verdict !== 'auto' || !Array.isArray(decision.selectedGroups)) {
     throw new ReplayError('BASELINE_INCOMPLETE', 'baseline selection is not final');
   }
-  const selectedGroupIds = decision.selectedGroups.map((g) => String(g.questionId));
-  if (!selectedGroupIds.length || selectedGroupIds.some(id => !/^[1-9]\d{0,19}$/.test(id)) ||
+  const selectedGroupIds = decision.selectedGroups.map(g => g?.questionId);
+  if (!selectedGroupIds.length || !selectedGroupIds.every(isCanonicalQuestionId) ||
       new Set(selectedGroupIds).size !== selectedGroupIds.length) {
     throw new ReplayError('BASELINE_INCOMPLETE', 'invalid baseline question identities');
   }
   const coverageFile = path.join(dir, COVERAGE_FILE);
   const coverage = readJson(coverageFile, 'baseline coverage');
   const set = coverage?.analysisCoverage?.selectedCorpusSourceSet;
-  if (!Array.isArray(set) || !set.length || set.some(ref => typeof ref !== 'string' || !ref) ||
+  if (!validateCoverageState(coverage).ok || coverage.planHash !== plan.planHash ||
+      !Array.isArray(set) || !set.length || set.some(ref => typeof ref !== 'string' || !/^asrc-[0-9a-f]{24}$/.test(ref)) ||
       new Set(set).size !== set.length || !state.hashes?.coverageState ||
       sha256File(coverageFile) !== state.hashes.coverageState) {
     throw new ReplayError('BASELINE_INCOMPLETE', 'baseline has no intact selected corpus');
   }
   const corpusSourceSet = [...set].sort();
   const verified = readCaptures(path.join(dir, 'zhihu'), selectedGroupIds);
+  const savedGroups = readJson(path.join(dir, 'multi-group-state.json'), 'baseline capture state').groups;
+  for (const { questionId, groupId } of decision.selectedGroups) {
+    const recorded = savedGroups?.[groupId];
+    const bytes = verified.get(questionId).files.get('answers.json');
+    if (recorded?.questionId !== questionId || recorded?.artifactHashes?.answersJson !==
+        createHash('sha256').update(bytes).digest('hex')) {
+      throw new ReplayError('BASELINE_INCOMPLETE', 'captured answers no longer match the baseline');
+    }
+  }
   const captures = new Map([...verified].map(([id, capture]) => [id, capture.files]));
   return {
     dir,
@@ -328,6 +341,8 @@ export async function replayAnalysis(baselineDir, {
     baseline: { runId: baseline.baselineRunId, stage: baseline.baselineStage, planHash: baseline.planHash },
     analysisMode,
     clarified,
+    resumed: resumeFrom !== null,
+    ...(chunkedCheckpoints ? { pendingSplitBinding: chunkedCheckpoints.pendingSplitBinding } : {}),
     ...(requestBudget ? { requestBudget } : {}),
     ...(compactSynthesis ? { compactSynthesis: true } : {}),
     ...(chunkedCheckpoints ? { finalMergeLimit: finalMergeLimit ?? MAX_MERGE_CLAIMS } : {}),
@@ -405,7 +420,7 @@ function parseArgs(argv) {
     }
     if (a === '--model') { opts.model = argv[++i] ?? ''; continue; }
     if (a === '--base-url') { opts.baseUrl = argv[++i] ?? ''; continue; }
-    if (a.startsWith('--')) return { error: `unknown option: ${a}` };
+    if (a.startsWith('--')) return { error: 'unknown option' };
     positional.push(a);
   }
   if (positional.length !== 1) return { error: 'exactly one baseline directory is required' };

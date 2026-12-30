@@ -269,9 +269,9 @@ function main(argv) {
       o.goldFile = argv[++i];
       if (!o.goldFile || o.goldFile.startsWith('--')) o.usageError = 'missing value for --gold';
     } else if (a === '-h' || a === '--help') o.help = true;
-    else if (a.startsWith('--')) o.usageError = `unknown option: ${a}`;
+    else if (a.startsWith('--')) o.usageError = 'unknown option';
     else if (o.workDir === undefined) o.workDir = a;
-    else o.usageError = `unexpected argument: ${a}`;
+    else o.usageError = 'unexpected argument';
     if (o.usageError) break;
   }
   const help = '用法: node research-orchestration/evaluation/retrieval-ledger.mjs <运行目录> [--gold <黄金集>] [--json]';

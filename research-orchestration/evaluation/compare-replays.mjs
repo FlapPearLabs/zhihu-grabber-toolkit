@@ -21,7 +21,8 @@ function arm(workDir, mode) {
   const events = readEvents(workDir);
   if (events.findLast(e => e.event === 'per_group_analysis_complete')?.analysisMode !== mode) return null;
   const metrics = computeMetrics(loadReportModel(workDir), { events });
-  const resumed = info.checkpoints?.reused > 0;
+  const resumed = info.resumed === true || info.checkpoints?.reused > 0 ||
+    (info.resumed === undefined && info.checkpoints?.splits > 0);
   const scores = path.join(workDir, EVAL_DIR, HUMAN_SCORES_FILENAME);
   const human = fs.existsSync(scores) ? JSON.parse(fs.readFileSync(scores, 'utf8')) : null;
   const identity = {
