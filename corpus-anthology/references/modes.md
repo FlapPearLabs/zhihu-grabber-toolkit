@@ -37,7 +37,7 @@ chunk.mjs（manifest + 分块）
 ```
 select.mjs（确定性选择 → selection.json）
 → chunk.mjs --mode top-percent-analysis --selection（仅选中来源分块）
-→ map.mjs（复用 T6 lmstudio-local-tool-less per-source）
+→ map.mjs（同 digest，只预检并使用所选无工具通道）
 → verify.mjs（selection-scope 门：selection.json 与 manifest 交叉校验）
 → reduce.mjs（mode="top-percent-analysis" + 披露块）
 → verify.mjs --final
