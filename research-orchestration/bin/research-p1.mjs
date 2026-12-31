@@ -24,10 +24,10 @@
  *   --work <dir>        run work directory (default ./work/research-p1)
  *   --json              single machine-readable JSON object on stdout
  *   --restart           discard any prior checkpoint and start fresh
- *   --model <p/id>      explicit text model; does not confer canonical qualification
+ *   --model <p/id>      any integrated text model, always tool-less
  *   --base-url <url>    compatible endpoint (Command Code has a fixed endpoint)
  *   --check-model       check one JSON response without starting a research run
- *   --search-source <s> auto, web or official
+ *   --search-source <s> auto or official (Zhihu API only)
  *   --runtime <id>      legacy; only deepseek-api-tool-less (= the default model)
  *   --max-group-answers <n>  groups whose reported answer count exceeds n are not
  *                       selected (default off)
@@ -77,7 +77,7 @@ const HELP = `research-p1 — P1 cross-question deep research composition entryp
   --model <p/id>      模型，格式 <provider>/<model-id>（默认 deepseek/deepseek-v4-pro）
                       Command Code：commandcode/deepseek/deepseek-v4.1-flash（CMD_API_KEY）
   --base-url <url>    显式选择 OpenAI 兼容接口，非本机须用 HTTPS；仅使用 RESEARCH_MODEL_API_KEY
-  --search-source <s> auto（默认）、web（已登录网页）或 official（开放平台）
+  --search-source <s> auto（默认）与 official 均只用知乎开放平台搜索 Key
   --check-model       发送一次小型 JSON 测试（可能计费），不检索知乎、不创建研究目录
   --runtime <id>      旧参数，只接受 deepseek-api-tool-less（等同默认模型）
   --max-group-answers <n>  回答数（检索结果报告的）超过 n 条的问题不参与选择；默认不限
@@ -124,8 +124,8 @@ function parseArgs(argv) {
     if (a === '--check-model') { opts.checkModel = true; continue; }
     if (a === '--search-source') {
       opts.searchSource = argv[++i];
-      if (!['auto', 'web', 'official'].includes(opts.searchSource)) {
-        opts.usageError = '--search-source requires auto, web or official';
+      if (!['auto', 'official'].includes(opts.searchSource)) {
+        opts.usageError = '--search-source requires auto or official (Zhihu API only)';
         break;
       }
       continue;

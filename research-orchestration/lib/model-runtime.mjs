@@ -115,50 +115,13 @@ export function isDefaultRuntimeIdentity(runtime) {
   return runtime?.runtimeId === def.runtimeId && runtime?.model === def.model;
 }
 
-/**
- * Runtime identities with a NAMED capability-isolation qualification, bound to
- * the EXACT reviewed configuration: runtime, model and endpoint.
- *
- * Capability isolation is gated PER RUNTIME and never inferred across runtimes
- * or across sibling configurations: `CAPABILITY_ISOLATION_AVAILABLE[runtime] =
- * YES` must be an explicit, named decision in the approved scope, and
- * `NO`/`UNKNOWN` fails closed as `capability_isolation_unavailable`
- * (docs/specs/v0.3-product-scope.md §5 / R2-4 / §T5;
- * docs/product-behavior-contract.md §3.17).
- *
- * A runtime label alone is NOT the qualified identity: a different model served
- * by the same provider, or the same model pointed at an operator-supplied
- * endpoint, is a DIFFERENT, unqualified configuration (`UNKNOWN != PASS`). Each
- * record below is transcribed from a named qualification decision plus the
- * exact reviewed configuration:
- *
- *   deepseek-api-tool-less / deepseek-v4-pro / provider endpoint
- *     — docs/specs/research-orchestration-scope.md §1,
- *       corpus-anthology/lib/deepseek-tool-less.mjs (DEEPSEEK_RUNTIME);
- *
- * `lmstudio-local-tool-less` also holds a named YES in the same Spec clause
- * (the T5-LM / T6 reviewed runtime in corpus-anthology/lib/lmstudio-tool-less.mjs),
- * but it is deliberately NOT listed here: its id does not satisfy this layer's
- * runtime-identity contract (`RUNTIME_ID` requires the `-api-tool-less` suffix),
- * this adapter never constructs it, and the corpus map path carries its own
- * qualification. A record here would only advertise a P1 enablement route the
- * gate cannot honour; a same-provider spelling such as
- * `lmstudio-api-tool-less` is a DIFFERENT runtime and stays unqualified.
- *
- * `endpoint: null` means the provider's OWN endpoint (no operator base URL).
- * Qualifying another runtime or configuration requires a qualification record,
- * not an entry here; this list must not be widened by inference.
- */
+// Legacy metadata for the implicit default, not an allowlist for --model.
 export const QUALIFIED_RUNTIMES = Object.freeze([
-  Object.freeze({ runtimeId: 'deepseek-api-tool-less', model: 'deepseek-v4-pro', endpoint: null }),
+  Object.freeze({ ...runtimeIdentityFor(parseModelSpec(DEFAULT_MODEL_SPEC)), endpoint: null }),
 ]);
+export const QUALIFIED_TOOL_LESS_RUNTIMES = Object.freeze(QUALIFIED_RUNTIMES.map(r => r.runtimeId));
 
-/** The qualified runtime ids (a label-only view; the gate uses the records above). */
-export const QUALIFIED_TOOL_LESS_RUNTIMES = Object.freeze(
-  QUALIFIED_RUNTIMES.map((qualified) => qualified.runtimeId),
-);
-
-/** The Spec clause that governs which runtimes may be enabled. */
+/** R5 governs explicit selection and the shared tool-less execution path. */
 export const RUNTIME_QUALIFICATION_SPEC = 'docs/specs/research-orchestration-scope.md';
 
 /**
@@ -253,40 +216,16 @@ export function assertNoCredentialProfile(label) {
   );
 }
 
-/**
- * Refuse a runtime identity that has no named capability-isolation
- * qualification for its EXACT configuration (runtime + model + endpoint).
- * Fail closed: no fallback runtime, no inference from a qualified provider to
- * its siblings, no inference from a qualified model to another endpoint.
- */
+/** An implicit choice cannot redirect the run to another model or endpoint. */
 export function assertRuntimeQualified(runtime) {
   if (!isResearchRuntimeIdentity(runtime)) {
     throw new ModelRuntimeError('runtime_identity_invalid', 'runtime identity is malformed');
   }
-  const rawEndpoint = runtime.customEndpoint;
-  const declared = rawEndpoint !== null && rawEndpoint !== undefined && rawEndpoint !== '';
-  let endpoint = null;
-  let endpointUsable = true;
-  if (declared) {
-    try {
-      endpoint = validateBaseUrl(rawEndpoint);
-    } catch {
-      // An endpoint that cannot be validated is UNKNOWN, not qualified. The
-      // value is never echoed: a base URL can carry a private host and path.
-      endpointUsable = false;
-    }
-  }
-  const qualified = endpointUsable && QUALIFIED_RUNTIMES.some((record) => record.runtimeId === runtime.runtimeId
-    && record.model === runtime.model
-    && (record.endpoint === null ? endpoint === null : endpoint === record.endpoint));
-  if (qualified) return runtime;
+  if (isDefaultRuntimeIdentity(runtime) && (runtime.customEndpoint == null || runtime.customEndpoint === '')) return runtime;
   throw new ModelRuntimeError(
     'runtime_not_qualified',
-    `runtime ${runtime.runtimeId} (model ${runtime.model}) has no named `
-    + 'CAPABILITY_ISOLATION_AVAILABLE = YES for this exact runtime/model/endpoint; qualification is '
-    + `recorded per exact runtime identity in ${RUNTIME_QUALIFICATION_SPEC} §1 and is never inferred `
-    + `across a sibling model or an operator-supplied endpoint `
-    + `(qualified: ${QUALIFIED_RUNTIMES.map((record) => `${record.runtimeId}:${record.model}`).join(', ')})`,
+    `runtime ${runtime.runtimeId} requires explicit model and endpoint selection; `
+    + `CAPABILITY_ISOLATION_AVAILABLE does not authorize implicit routing (${RUNTIME_QUALIFICATION_SPEC} §7.2)`,
   );
 }
 

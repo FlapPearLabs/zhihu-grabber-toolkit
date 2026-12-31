@@ -451,8 +451,8 @@ provider credential，不拥有 canonical identity / IO / validity authority。
 runtime-scoped qualification、public egress ≠ private/sensitive egress 全部继承。该 policy 不能在
 P1 中被无条件重新标 OPEN。
 
-未来替换 / routing 仍可经独立 authority 扩展；当前本地 `lmstudio-local-tool-less` 的资格事实继续存在，
-但不会自动改变 public-Zhihu 默认 policy。
+按 [R5 修订](research-orchestration-scope.md#72-mvp-runtime-policyapprovedr5)，默认值不是白名单。
+同一无工具只读隔离路径可显式使用任意已接入模型。在线检索限知乎官方 Key，不启用浏览器搜索。
 
 ### 5.3 EmbeddingProvider
 

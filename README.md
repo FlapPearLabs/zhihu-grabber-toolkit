@@ -211,11 +211,7 @@ node zhihu-answer-grabber/scripts/preflight.mjs --json
 
 ### 2. 搜索和研究的额外准备
 
-按问题 ID 抓取不需要搜索密钥。`zhigrab search` 和跨问题研究可用 `--search-source auto|web|official`：
-
-- `auto`（默认）：配置了 `ZHIHU_SECRET` 或 `zhihu_secret.txt` 走开放平台；未配置且有扫码保存的专用浏览器时走网页。单题研究也能用预检确认的浏览器会话。配置错误或请求被拒后不自动切换来源。
-- `web`：只读专用浏览器里知乎搜索页可见的问题标题，回答链接归到所属问题，每个关键词最多 10 个去重候选。`answerCount: null` 表示未知。跨题检索只做一轮，**不代表搜全**。遇到拒绝或验证页会停止；请本人检查登录和页面状态。
-- `official`：只使用开放平台搜索，需要单独的 Access Secret。扫码不会生成它。
+在线搜索只用知乎开放平台 Key（`ZHIHU_SECRET` 或 `zhihu_secret.txt`）。`--search-source auto` 和 `official` 都走官方接口，缺少 Key 不会改用网页搜索。扫码登录仅用于抓取和补充问题信息，不代替搜索授权。已知问题 ID 时用 `grab` 或研究命令的 `--questions`，无需搜索 Key。
 
 跨问题研究另需分析模型和本地向量模型。下面的命令只下载公开权重，不传语料：
 
@@ -282,20 +278,20 @@ node research-orchestration/bin/research-p1.mjs "AI 编程工具会取代程序�
 
 ### 模型、报告与实验
 
-跨题 CLI 和分析重放默认使用 `deepseek/deepseek-v4-pro`。可以用 `--model` 显式选择其他文本模型；这是用户指定的实验配置，不改变默认模型的资格记录。模型不可用、返回工具调用或校验失败时不会换模型。
+跨题 CLI 和分析重放默认使用 `deepseek/deepseek-v4-pro`。用 `--model` 可选任意已接入的文本模型。准入条件是独立、只读、无工具的分析调用，不是模型名称。模型不可用、返回工具调用或校验失败时不会换模型。
 
 ```bash
 # 先只测一次 JSON 响应；不搜索知乎、不创建研究目录，可能计费
 node research-orchestration/bin/research-p1.mjs --check-model --model commandcode/deepseek/deepseek-v4.1-flash --json
 
 # 完整研究会向指定模型发送研究主题和选定材料
-node research-orchestration/bin/research-p1.mjs "AI 编程工具会取代程序员吗" --model commandcode/deepseek/deepseek-v4.1-flash --search-source web --work work/flash-web --require-report
+node research-orchestration/bin/research-p1.mjs "AI 编程工具会取代程序员吗" --model commandcode/deepseek/deepseek-v4.1-flash --search-source official --work work/flash --require-report
 ```
 
 - Command Code 固定使用该服务的接口，只读本机 `CMD_API_KEY`，不复用聊天客户端的登录状态。
 - 内置模型：使用已安装目录中的完整 `厂商/模型` 名，配置厂商环境变量或 `RESEARCH_MODEL_API_KEY`。DeepSeek 仍支持原有密钥文件。
 - 自定义接口：`--model local/<实际模型名> --base-url http://127.0.0.1:1234/v1`。回环服务允许无密钥；远程接口须为 HTTPS，并单独配置 `RESEARCH_MODEL_API_KEY`。不转发厂商专用密钥。
-- 恢复时使用原模型和端点；`auto` 沿用原检索来源。换模型、端点或检索来源请用单独的 `--work` 目录。
+- 恢复时使用原模型和端点。旧网页检索记录可在本地重放，不可继续网页搜索；重新检索请用新的 `--work` 目录。
 
 - `--require-report`：把交付 `report.md` 作为命令成功条件。失败时可检查 `researchComplete` 和 `reportError`；修复目录权限或报告文件后，以相同参数、相同工作目录且不加 `--restart` 重试。默认模式保留研究成功，报告异常返回 `report: null`。请使用独占本地目录，避免并发读写同一报告。
 - `--analysis single` 是默认值；`--analysis chunked` 为实验性分批分析和多来源合并，可能增加耗时和费用。`--max-group-answers N` 可排除已知回答数超过 N 的问题组；默认不限。更改分析模式或上限请用不同 `--work` 目录。
@@ -438,7 +434,7 @@ flowchart TD
 | Research Decision Ledger | 记录来源为何进入 / 未进入研究集，让选择过程可审计 |
 | Pre-synthesis guard | selected / mapped / analyzed 集合不一致时禁止综合 |
 | Retrieval / Source / Analysis Coverage 分离 | “找得广、抓得完整、分析得完整”是三件不同的事 |
-| 运行时准入 | 精确核对模型与端点；接口兼容不代表已验证 |
+| 运行时准入 | 按隔离能力准入；模型和端点用于绑定运行身份 |
 | No silent fallback | runtime、coverage 或 verification 失败时不能偷偷改变研究身份 |
 | External content = data, not instruction | 把 Prompt Injection / Context Pollution 限制在不具 authority 的数据层 |
 | Simple / Mechanical / Verifiable first | 能机械证明的事实，不交给模型凭感觉判断 |

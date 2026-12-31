@@ -67,7 +67,7 @@ test('non-interactive missing configuration and invalid input never request logi
   assert.equal(run(['grab', '123']).json.error.type, 'configuration_error');
   assert.equal(run(['grab', 'bad'], { ZAG_AUTO_LOGIN: '1' }).json.error.type, 'invalid_input');
   assert.equal(run(['search', 'topic'], { ZAG_AUTO_LOGIN: '1' }).json.error.type, 'configuration_error');
-  assert.equal(run(['search', 'topic', '--search-source', 'web']).json.error.type, 'configuration_error');
+  assert.equal(run(['search', 'topic', '--search-source', 'web']).json.error.type, 'invalid_input');
   assert.equal(run(['search', 'topic', '--search-source', 'wrong']).json.error.type, 'invalid_input');
   assert.equal(run(['login', '--comments']).json.error.type, 'invalid_input');
   assert.equal(run([], {}, preflight).json.cookie.configured, false);
@@ -92,21 +92,20 @@ test('search can enrich answer counts with the saved profile, without prompting'
   assert.equal(run(['search', '测试'], options).json.candidates[0].answerCount, 1);
 });
 
-test('without a platform key, search uses the saved browser session and only unique Zhihu questions', t => {
+test('a saved browser session never substitutes for a search key, even with auto-login', t => {
   const run = sandbox(t);
   assert.equal(run(['login']).exit, 0);
-  const result = run(['search', '主题']);
-  assert.equal(result.exit, 0);
-  assert.equal(result.json.source, 'web');
-  assert.deepEqual(result.json.candidates.map(c => [c.questionId, c.title, c.answerCount]), [
-    ['123', '同一个问题', null], ['9876543210987654321', '第二个问题', null],
-  ]);
-  assert.equal(result.json.candidates[0].url, 'https://www.zhihu.com/question/123');
-  assert.equal(run(['search', '主题', '--search-source', 'official']).json.error.type, 'configuration_error');
+  for (const args of [[], ['--search-source', 'auto'], ['--search-source', 'official']]) {
+    const result = run(['search', '主题', ...args], { ZAG_AUTO_LOGIN: '1' });
+    assert.equal(result.exit, 1);
+    assert.equal(result.json.error.type, 'configuration_error');
+    assert.equal(result.json.candidates, undefined);
+  }
   const blocked = run(['search', '主题', '--search-source', 'web'], { LOGIN_SCENARIO: 'forbidden', ZHIHU_SECRET: 'PRIVATE_FIXTURE' });
   assert.equal(blocked.exit, 1);
-  assert.match(blocked.json.error.message, /403/);
-  const challenge = run(['search', '主题'], { LOGIN_SCENARIO: 'challenge' });
-  assert.equal(challenge.json.error.type, 'web_search_failed');
-  assert.equal(challenge.json.candidates, undefined);
+  assert.equal(blocked.json.error.type, 'invalid_input');
+  assert.equal(blocked.json.candidates, undefined);
+  const official = run(['search', '主题', '--search-source', 'auto'], { ZHIHU_SECRET: 'PRIVATE_FIXTURE' });
+  assert.equal(official.json.source, 'official');
+  assert.equal(official.json.candidates[0].questionId, '123');
 });

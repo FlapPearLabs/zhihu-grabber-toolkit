@@ -8,7 +8,7 @@ import { openProfile, closeProfile, LoginError, withCaptureSession } from './bro
 import { grabAll, normalizeQuestionInput } from './grabber.js';
 import { renderAnswers } from './render.js';
 import { searchQuestions, extractQuestionId } from './official.js';
-import { chooseSearchSource, searchWeb } from './web-search.js';
+import { chooseSearchSource } from './web-search.js';
 import { verifyOutput } from './verifier.js';
 import { machineArtifacts } from './machine-paths.js';
 import { applyAnswerCountEnrichment } from './search-answer-count.js';
@@ -20,7 +20,7 @@ const HELP = `zhigrab — 知乎回答抓取工具
   zhigrab grab <问题链接或ID> [--comments] [--out-dir <dir>]  抓取单个问题的全部回答（支持断点续传）；--comments 追加 Top3 一级热评（默认关闭）
   zhigrab batch <file.txt> [--out-dir <dir>]     每行一个问题链接/ID，批量顺序抓取
   zhigrab search <关键词> [--grab]               搜索问题；--grab 直接抓第一个结果（人类模式）
-    --search-source auto|web|official            自动、已登录网页或官方开放平台
+    --search-source auto|official                均使用知乎开放平台搜索
   zhigrab status [--out-dir <dir>]               查看产物目录下的抓取与验收状态
 
 通用选项:
@@ -32,7 +32,7 @@ const HELP = `zhigrab — 知乎回答抓取工具
   2) 凭据目录 zhihu_cookie.txt（默认当前目录，可用 ZAG_CONFIG_DIR 指定）
   3) ~/.zhihu-cli/config.json（zhihu-cli 登录产物）
   4) zhigrab login 保存的专用浏览器会话（交互抓取缺失时自动打开；ZAG_AUTO_LOGIN=0 关闭）
-Access Secret:  仅官方搜索需要。未配置时，auto 优先使用 login 保存的专用浏览器。
+Access Secret:  搜索必须配置 ZHIHU_SECRET 或 zhihu_secret.txt，登录不能替代。
 
 状态语义:
   captured     抓取阶段结束（产物已写入，但尚未验收）
@@ -245,9 +245,9 @@ async function cmdSearch(keyword, { grab = false, json = false, outDir = 'out', 
     cmdGrabImpl = cmdGrab,
     enrichmentOptions = {},
   } = deps;
-  const web = source === 'web';
-  if (!json) log(`▶ ${web ? '已登录网页' : '官方平台'}搜索「${terminalSafe(keyword)}」…`);
-  const items = web ? await searchWeb(keyword) : await searchQuestionsImpl(keyword, resolveSecretImpl());
+  if (source !== 'official') throw invalidInput('仅支持知乎开放平台搜索');
+  if (!json) log(`▶ 官方平台搜索「${terminalSafe(keyword)}」…`);
+  const items = await searchQuestionsImpl(keyword, resolveSecretImpl());
   const questions = items
     .map((it) => ({ id: extractQuestionId(it), title: it.Title, type: it.ContentType }))
     .filter((it) => it.id);
@@ -271,7 +271,7 @@ async function cmdSearch(keyword, { grab = false, json = false, outDir = 'out', 
   // 只对最终 candidates enrichment（dedupe/slice 丢弃的 Item 不发请求）；
   // Cookie 不可用 → 整体降级 answerCount=null，search 仍成功；
   // 单候选失败 → 该候选 null，search 继续。
-  const candidates = web ? base : await enrichmentImpl(base, { loadConfigImpl, ...enrichmentOptions });
+  const candidates = await enrichmentImpl(base, { loadConfigImpl, ...enrichmentOptions });
   if (json) {
     emitJson({ schemaVersion: 1, ok: true, command: 'search', source, query: keyword, candidates });
     return { candidates };
@@ -433,8 +433,8 @@ async function main() {
   }
   try {
     if (searchSource !== undefined && cmd !== 'search') throw invalidInput('--search-source 仅用于 search');
-    if (searchSource !== undefined && !['auto', 'web', 'official'].includes(searchSource)) {
-      throw invalidInput('--search-source 仅支持 auto、official、web');
+    if (searchSource !== undefined && !['auto', 'official'].includes(searchSource)) {
+      throw invalidInput('--search-source 仅支持 auto、official');
     }
     // V2 Phase 4（Spec §15.8）：--comments 只允许 command = grab。
     // batch / search / status + --comments → 静态 invalid_input，先于 loadConfig /

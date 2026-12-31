@@ -94,7 +94,7 @@ import {
 import { loadCoverageState, validateCoverageState } from './coverage-state.mjs';
 import { MULTI_GROUP_STATE_FILENAME } from './multi-group-execution.mjs';
 import { CAPABILITY_SEARCH, createProviderSeam } from './provider-seam.mjs';
-import { createOfficialSearchAdapter, createWebSearchAdapter } from './official-search-provider.mjs';
+import { createOfficialSearchAdapter } from './official-search-provider.mjs';
 import { chooseSearchSource } from '../../zhihu-answer-grabber/src/web-search.js';
 import { createGlobalSearchAdapter } from './global-search-provider.mjs';
 import { createSessionCaptureAdapter } from './session-capture-provider.mjs';
@@ -1102,17 +1102,13 @@ export async function composeP1Research({
   // single-call mode adds nothing, keeping existing runs reusable.
   const existing = restart ? null : readState(workDir);
   if (!['auto', 'official', 'web'].includes(searchSource)) return fail(CFC_STATE_INVALID, 'unknown search source');
-  // Resume the original channel, even if a credential was added or removed.
-  // Historical checkpoints predate browser search and always used official.
-  const source = searchSource === 'auto' && existing
-    ? existing.searchSource ?? 'official'
-    : chooseSearchSource(searchSource);
-  if (!['official', 'web'].includes(source)) return fail(CFC_STATE_INVALID, 'unknown search source');
+  // Only a recorded pool supplied by replay can retain a historical web label.
+  if (searchSource === 'web' && !seam) return fail(CFC_STATE_INVALID, 'web search is disabled');
+  const source = searchSource === 'web' ? 'web' : chooseSearchSource(searchSource);
   if (existing && source !== (existing.searchSource ?? 'official')) {
     return fail(CFC_RUN_IDENTITY_CONFLICT, 'search source changed; use a separate work directory or --restart');
   }
-  // The web channel reads one visible result page per query. Repeating the
-  // same pages would produce neither fresh evidence nor proof of saturation.
+  // Preserve the one-round identity of legacy offline replays.
   const roundConfig = source === 'web' ? { ...config, maxRetrievalRounds: 1 } : config;
   const identityExtras = {
     ...(source === 'web' ? { searchSource: source } : {}),
@@ -1353,11 +1349,10 @@ export async function composeP1Research({
       appendEvent(workDir, { event: 'plan_proposed', planHash: expectedPlanHash, occurrenceId, restart: restart === true });
     }
 
-    // 3. Choose before retrieval. Browser search is one channel, never a
-    // second official search or a retry after a provider rejection.
+    // 3. Both live search routes require the Zhihu Open Platform secret.
     const effectiveRunner = runner ?? defaultRunner();
     const effectiveSeam = seam ?? createProviderSeam({
-      adapters: source === 'web' ? [createWebSearchAdapter({ runner: effectiveRunner })] : [
+      adapters: [
         createOfficialSearchAdapter({ runner: effectiveRunner }),
         createGlobalSearchAdapter({ transport: createSyncGlobalSearchTransport() }),
       ],
@@ -1544,7 +1539,7 @@ export async function composeP1Research({
           invokeTargeted(liveCoverage, livePool, true),
       });
       if (source === 'web' && loop.coverageState.retrieval.providerFailures.length > 0) {
-        return persistFailure(CFC_RETRIEVAL_FAILED, '网页检索未完成，已停止后续抓取。请检查网页登录或验证状态。');
+        return persistFailure(CFC_RETRIEVAL_FAILED, '历史检索记录不完整，已停止重放。');
       }
       if (loop.pool === null || loop.decision === DECISION_PROVIDER_FAILURE) {
         return persistFailure(CFC_RETRIEVAL_FAILED, `retrieval ended without a candidate pool (decision=${String(loop.decision)}, stopReason=${String(loop.stopReason)})`);

@@ -106,7 +106,7 @@ cd ..
 Credentials must be configured locally and should not be pasted into chat:
 
 - Scan in the official Zhihu window. The browser keeps a dedicated profile in `~/.zhigrab/.browser-profile` (or under `ZAG_CONFIG_DIR`). Existing manual configuration takes priority. Interactive capture opens login if needed; set `ZAG_AUTO_LOGIN=0` to disable it. Unattended runs require explicit `login` or `ZAG_AUTO_LOGIN=1` to open a window.
-- `--search-source auto` prefers configured official search (`ZHIHU_SECRET` or `zhihu_secret.txt`), otherwise it uses the dedicated browser saved by `login` if present. Choose `web` or `official` explicitly to pin the source. Web search reads only visible question links (up to 10 unique results per query, unknown answer counts). It does not need an Access Secret, imply exhaustive coverage or retry rejected requests via another source.
+- Online search requires a Zhihu Open Platform key (`ZHIHU_SECRET` or `zhihu_secret.txt`). Both `auto` and `official` use only the official APIs. Browser login is for capture, not a search fallback.
 - DeepSeek API credential: **only required when using the default DeepSeek semantic-analysis runtime**, not for the base CLI.
 
 `preflight.mjs` reports usability and error categories without printing credential contents.
@@ -156,7 +156,7 @@ search multiple candidate questions
 → capture and analyze that question's answers
 ```
 
-Use `research-orchestration/bin/research-p1.mjs` for cross-question research. See the Chinese README for the pinned local embedding model. The reviewed default remains `deepseek/deepseek-v4-pro`. Explicit `--model` choices in P1 and replay are experimental, tool-less and never silently replaced. Use a fresh `--work` directory when changing model, endpoint or search source. Use `--require-report` if missing Markdown must fail delivery; `--analysis chunked` is experimental. [Evaluation](research-orchestration/evaluation/README.md) separates offline scoring from potentially paid replays.
+Use `research-orchestration/bin/research-p1.mjs` for cross-question research. See the Chinese README for the pinned local embedding model. The default remains `deepseek/deepseek-v4-pro`. P1 and replay accept any integrated text model via `--model` on the same isolated, read-only, tool-less path, without silent fallback. Use a fresh `--work` directory when changing model, endpoint or search source. Use `--require-report` if missing Markdown must fail delivery; `--analysis chunked` is experimental. [Evaluation](research-orchestration/evaluation/README.md) separates offline scoring from potentially paid replays.
 
 ```bash
 # One potentially billed JSON probe; no Zhihu queries or research files.

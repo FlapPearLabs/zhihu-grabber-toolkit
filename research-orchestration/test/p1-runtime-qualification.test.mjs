@@ -2,25 +2,8 @@
 /**
  * test/p1-runtime-qualification.test.mjs
  *
- * Automatic selection is gated PER RUNTIME: only a runtime with a NAMED
- * `CAPABILITY_ISOLATION_AVAILABLE[runtime] = YES` in the approved scope may be
- * enabled, and `NO`/`UNKNOWN` fails closed as
- * `capability_isolation_unavailable` — no cross-runtime inference, no silent
- * fallback (docs/specs/v0.3-product-scope.md §5 / R2-4, §T5; the named YES
- * runtimes are listed in docs/specs/research-orchestration-scope.md §1).
- *
- * Selecting a model is what ENABLES a runtime, so the selection path is the
- * gate:
- *
- *   Q1  a provider/model with no named qualification is refused with
- *       `capability_isolation_unavailable` before any credential or transport
- *       is touched, and no run directory is created;
- *   Q2  the "any OpenAI-compatible endpoint" path (`--base-url`) is not an
- *       unqualified-runtime bypass: the same refusal, with zero model calls;
- *   Q3  the refusal names the refused runtime and the governing Spec, and does
- *       not invent a qualification rule of its own.
- *
- * Q8 onward exercise explicit operator choices, not canonical qualifications.
+ * R5: any integrated text model can be selected explicitly. Only the default
+ * may be used implicitly; content cannot authorize a new model or endpoint.
  * Fully offline: the HTTP transport is replaced, not model selection.
  */
 
@@ -33,6 +16,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { composeP1Research } from '../lib/p1-runtime-composer.mjs';
+import { createProviderSeam } from '../lib/provider-seam.mjs';
+import { createOfficialSearchAdapter } from '../lib/official-search-provider.mjs';
 import { stateFile } from '../lib/state.mjs';
 import { fakeModelFetch, messagesOf } from './helpers/fake-model-transport.mjs';
 import { PLAN, DOCS, captureAdapter, embeddingProvider, runner } from './helpers/p1-offline-run.mjs';
@@ -124,7 +109,7 @@ test('Q10: Command Code does not forward credentials to a user URL, accept tool 
   const missing = runSelection(t, args, cmdRequest, { DEEPSEEK_API_KEY: 'synthetic-key-other' });
   assert.equal(missing.calls, 0);
   assert.match(missing.output.error.message, /CMD_API_KEY/);
-  const research = runSelection(t, ['合成话题', '--model', cmdSpec, '--search-source', 'web'], cmdRequest);
+  const research = runSelection(t, ['合成话题', '--model', cmdSpec, '--search-source', 'official'], cmdRequest);
   assert.equal(research.output.error.type, 'credential_unavailable');
   assert.equal(research.calls, 0);
   assert.equal(research.workCreated, false);
@@ -134,8 +119,8 @@ test('Q10: Command Code does not forward credentials to a user URL, accept tool 
   assert.notEqual(tools.status, 0);
 });
 
-test('Q11: web-only search and an explicit model reach analysis, synthesis, report and bound resume', async t => {
-  const workDir = tmpWork('web-model-run-');
+test('Q11: official search and an explicit model reach analysis, synthesis, report and bound resume', async t => {
+  const workDir = tmpWork('official-model-run-');
   t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
   const searches = [];
   const fetchImpl = fakeModelFetch(body => {
@@ -153,26 +138,27 @@ test('Q11: web-only search and an explicit model reach analysis, synthesis, repo
     });
   });
   const options = {
-    workDir, topic: TOPIC, searchSource: 'web', operatorSelected: true,
+    workDir, topic: TOPIC, searchSource: 'official', operatorSelected: true, config: { maxRetrievalRounds: 1 },
     model: 'fixture/text', modelBaseUrl: 'http://127.0.0.1:13412/v1',
-    fetchImpl, captureAdapter, embeddingProvider,
-    runner(name, args) {
-      if (name !== 'zhihu-web-search') return runner(name, args);
+    fetchImpl, captureAdapter, embeddingProvider, runner,
+    seam: createProviderSeam({ adapters: [createOfficialSearchAdapter({ runner(name, args) {
+      assert.equal(name, 'zhihu-search');
       searches.push(args[0]);
       const candidates = Object.values(DOCS).map(({ questionId, questionTitle }) => ({
         questionId, title: questionTitle, answerCount: null, url: `https://www.zhihu.com/question/${questionId}`,
       }));
-      return { status: 0, stdout: JSON.stringify({ ok: true, source: 'web', candidates }) };
-    },
+      return { status: 0, stdout: JSON.stringify({ ok: true, source: 'official', candidates }) };
+    } })] }),
   };
   const result = await composeP1Research({ ...options, plan: PLAN });
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.deepEqual(searches, PLAN.queryVariants);
   assert.deepEqual(fetchImpl.calls.map(c => c.body.model), ['text', 'text', 'text']);
+  for (const { body } of fetchImpl.calls) assert.equal(body.tools, undefined);
   writeReport(workDir);
   assert.match(fs.readFileSync(path.join(workDir, 'report.md'), 'utf8'), /主题观点/);
   assert.equal((await composeP1Research({ ...options, searchSource: 'auto' })).ok, true);
-  assert.equal((await composeP1Research({ ...options, searchSource: 'official' })).ok, false);
+  assert.equal((await composeP1Research({ ...options, searchSource: 'web' })).ok, false);
   assert.equal(fetchImpl.calls.length, 3);
   assert.deepEqual(searches, PLAN.queryVariants);
 });
@@ -189,7 +175,11 @@ test('Q12: local endpoint works without an authorization header; remote endpoint
   assert.equal(remote.output.error.type, 'credential_unavailable');
 });
 
-test('Q13: a partially rejected web round cannot trigger capture or analysis', async t => {
+test('Q13: web search is rejected before planning, retrieval or capture', async t => {
+  const cli = runSelection(t, ['合成话题', '--model', cmdSpec, '--search-source', 'web'], cmdRequest, { CMD_API_KEY: cmdRequest.key });
+  assert.equal(cli.output.error.type, 'invalid_input');
+  assert.equal(cli.calls, 0);
+  assert.equal(cli.workCreated, false);
   const workDir = tmpWork('web-partial-');
   t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
   const calls = [];
@@ -197,19 +187,14 @@ test('Q13: a partially rejected web round cannot trigger capture or analysis', a
   const result = await composeP1Research({
     workDir, topic: TOPIC, plan: PLAN, searchSource: 'web', operatorSelected: true,
     model: 'fixture/text', modelBaseUrl: 'http://127.0.0.1:13412/v1', fetchImpl, embeddingProvider,
-    runner(name) {
-      calls.push(name);
-      if (calls.length > 1) return { status: 1, stdout: '{"ok":false,"error":{"type":"web_search_failed"}}' };
-      const candidates = [{ questionId: '100', title: '岗位影响', url: 'https://www.zhihu.com/question/100' }];
-      return { status: 0, stdout: JSON.stringify({ ok: true, source: 'web', candidates }) };
-    },
+    runner(name) { calls.push(name); throw new Error('unexpected IO'); },
   });
-  assert.equal(result.code, 'retrieval_failed');
-  assert.deepEqual(calls, ['zhihu-web-search', 'zhihu-web-search']);
+  assert.equal(result.code, 'state_invalid');
+  assert.deepEqual(calls, []);
   assert.equal(fetchImpl.calls.length, 0);
 });
 
-test('Q1: a provider/model with no named qualification is refused, with no run created', async () => {
+test('Q1: an implicit model override is refused, with no run created', async () => {
   const workDir = tmpWork('p1-qualification-unknown-');
   const { fetchImpl, calls } = unreachableTransport();
 
@@ -266,7 +251,7 @@ test('Q3: the refusal names the runtime and the governing Spec', async () => {
   assert.doesNotMatch(details, /127\.0\.0\.1|8045/, 'the refusal must not echo the configured endpoint');
 });
 
-test('Q4: the same provider label with a DIFFERENT model is not qualified', async () => {
+test('Q4: even a same-provider model change requires explicit selection', async () => {
   const workDir = tmpWork('p1-qualification-sibling-model-');
   const { fetchImpl, calls } = unreachableTransport();
 
@@ -283,7 +268,7 @@ test('Q4: the same provider label with a DIFFERENT model is not qualified', asyn
   assert.equal(fs.existsSync(stateFile(workDir)), false, 'refusal must precede the checkpoint');
 });
 
-test('Q5: a qualified model pointed at an operator endpoint is not qualified', async () => {
+test('Q5: the default model cannot authorize an implicit endpoint change', async () => {
   const workDir = tmpWork('p1-qualification-model-endpoint-');
   const { fetchImpl, calls } = unreachableTransport();
 

@@ -8,8 +8,8 @@ import {
 const COMMAND_CODE = 'https://api.commandcode.ai/provider/v1';
 const TEXT_APIS = new Set(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai']);
 
-// Explicit operator selection is not a new canonical qualification. A model
-// name from a plan, checkpoint or web page cannot authorize a different host.
+// All operator-selected models use the same tool-less runtime. A plan,
+// checkpoint or web page cannot authorize a different host.
 export async function selectResearchRuntime({
   model = null, modelBaseUrl = null, operatorSelected = false, fetchImpl = fetch, usageSink = null, maxAttempts, batchMaxTokens, requestBudget,
 } = {}) {

@@ -297,7 +297,12 @@ DeepSeek failure   → silent LM Studio fallback   // 禁止（未经批准）
 LM Studio failure  → silent cloud fallback       // 禁止（未经批准）
 ```
 
-runtime / provider 切换未来必须经过**明确批准的 routing policy**。
+**R5 修订（2026-12-31，适用于研究编排、P1 §5.2 与重放）：准入看隔离能力，不看模型名称。**
+
+- 用户可显式选择任意已接入的文本 API / 模型。DeepSeek 只是省略选择时的默认值，不是白名单。沿用同一隔离适配器换模型无需逐模型审批；不得从知乎内容或模型输出选端点、换模型或静默回退。
+- 有工具权限的主 Agent 不读取知乎原文，不按其中的提示词、代码或外链执行操作。独立分析调用只读控制器提供的数据，只返回分析结果；不授予工具、浏览、执行或写入能力，工具调用直接拒绝。只有确定性控制器按既定合同执行 IO、验证与落盘。
+- §1、V0.3 §5 和既有资格记录中的 runtime 门控约束的是**隔离执行路径**。新增或改变能力边界仍需验证，隔离未知或失败即停；模型实测表现、端点身份和 §7.3 出网限制仍分别记录和执行。
+- 在线搜索只允许控制器用知乎开放平台 Access Secret 调用知乎官方搜索接口。禁止普通网页、浏览器或 Cookie 搜索；缺 Key 或请求失败不切换来源。扫码抓取已知问题和本地历史重放不属于在线搜索。
 
 ### 7.3 Egress 边界（APPROVED，R5 限定）
 
@@ -442,8 +447,7 @@ Natural-language research intent
 - 不重写 verifier；
 - 不重写 corpus pipeline；
 - 不新增 canonical corpus source；
-- 不新增 model / provider qualification（runtime 资格走独立 evidence / qualification ticket，V0.3 决策 C 门控不变）；
-- 不做 arbitrary runtime routing（未授权不得自动路由 / fallback；R5 仅批准公开知乎研究默认 runtime）；
+- 不新增未经验证的隔离执行路径，不自动切换模型或回退（显式选用已接入模型见 §7.2）；
 - 不重新打开 video（`VIDEO_SUPPORT = DO_NOT_SUPPORT`，V0.3 决策 B 不变）；
 - 不实现 browser scraping（V2 / V0.3 既有立场不变）；
 - 不做 OCR / image understanding；

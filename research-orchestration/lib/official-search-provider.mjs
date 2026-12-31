@@ -2,8 +2,7 @@
 /**
  * research-orchestration/lib/official-search-provider.mjs
  *
- * Official and browser searches use the same `search --json` candidate
- * contract, with distinct provider, authentication and provenance identities.
+ * Only official Zhihu API results may enter the live `search --json` contract.
  * The primitive owns all search IO and credentials (P1-T05, Issue #37).
  *
  * Contract notes:
@@ -163,8 +162,6 @@ export function createWebSearchAdapter(options) {
 function searchAdapter({ runner, now = defaultNow } = {}, web) {
   const providerId = web ? 'zhihu-web-search' : PROVIDER_ZHIHU_OFFICIAL_SEARCH;
   const authClass = web ? AUTH_CLASS_SESSION : AUTH_CLASS_OFFICIAL_SECRET;
-  const primitive = web ? 'zhihu-web-search' : 'zhihu-search';
-  let stopped = false;
   if (typeof runner !== 'function') throw new TypeError('search adapter requires a runner');
 
   return {
@@ -191,14 +188,13 @@ function searchAdapter({ runner, now = defaultNow } = {}, web) {
         });
       }
 
-      if (stopped) return failureResult({ providerId, capability: CAPABILITY_SEARCH, authClass, retrievedAt,
-        code: 'WEB_SEARCH_STOPPED', failureClass: 'provider', detail: 'web search stopped after failure' });
-      const res = runner(primitive, [query, '--json']);
+      if (web) return failureResult({ providerId, capability: CAPABILITY_SEARCH, authClass, retrievedAt,
+        code: 'WEB_SEARCH_STOPPED', failureClass: 'provider', detail: 'web search is disabled' });
+      const res = runner('zhihu-search', [query, '--json']);
 
       // Review repair (P1-2, Issue #37): enforce the primitive process contract BEFORE
       // parsing — a non-zero exit is a failure even if stdout claims ok=true.
       if (res.status !== 0) {
-        if (web) stopped = true;
         return processExitFailure({
           providerId,
           capability: CAPABILITY_SEARCH,
@@ -240,7 +236,7 @@ function searchAdapter({ runner, now = defaultNow } = {}, web) {
         });
       }
 
-      if ((web ? payload.source !== 'web' : payload.source === 'web') || !Array.isArray(payload.candidates)) {
+      if ((payload.source !== undefined && payload.source !== 'official') || !Array.isArray(payload.candidates)) {
         return failureResult({
           providerId,
           capability: CAPABILITY_SEARCH,
@@ -256,9 +252,9 @@ function searchAdapter({ runner, now = defaultNow } = {}, web) {
         const item = {
           identity: { kind: 'candidate', questionId: String(candidate?.questionId ?? '') },
           provenance: {
-            route: web ? 'zhihu-answer-grabber:web-search' : OFFICIAL_SEARCH_ROUTE,
+            route: OFFICIAL_SEARCH_ROUTE,
             rank: index + 1,
-            rankOrigin: web ? 'web_search_result_order' : 'official_search_result_order',
+            rankOrigin: 'official_search_result_order',
           },
           source_url: null,
           facts: {},

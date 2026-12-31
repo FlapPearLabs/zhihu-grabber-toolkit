@@ -450,7 +450,7 @@ test('state: run identity mismatch → state_mismatch (no silent reuse across ru
 // orchestrator happy path (CASE A): full-coverage digest, clear candidate
 // ---------------------------------------------------------------------------
 
-test('a browser login without an official key can drive a single-question run', async () => {
+test('a browser login without an official search key stops before any search', async () => {
   const topic = '人工智能对教育的影响';
   const workDir = tmpDir('web-search');
   const fake = makeFakeRunner({ outputs: {
@@ -458,9 +458,9 @@ test('a browser login without an official key can drive a single-question run', 
     'zhihu-web-search': { stdout: { ok: true, source: 'web', candidates: [cand('1', topic, null)] } },
   } });
   const orch = createOrchestrator({ workDir, topic, mode: MODE_DIGEST, percent: null, runner: fake.runner });
-  assert.equal((await orch.runOrchestration()).stage, STAGE_COMPLETE);
-  assert.deepEqual(fake.calls.slice(0, 2).map(c => c.name), ['zhihu-preflight', 'zhihu-web-search']);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(workDir, 'search-result.json'), 'utf8')).source, 'web');
+  await assert.rejects(orch.runOrchestration(), { code: 'configuration_error' });
+  assert.deepEqual(fake.calls.map(c => c.name), ['zhihu-preflight']);
+  assert.equal(fs.existsSync(path.join(workDir, 'search-result.json')), false);
 });
 
 test('CASE A: generic intent → search → auto-select → capture → verify → handoff → full digest → render → COMPLETE', async () => {

@@ -7,7 +7,7 @@
 | `login [--json]` | 打开知乎官方页面，用户扫码完成验证后，由专用浏览器保存登录状态 |
 | `grab <问题链接或ID> [--out-dir <dir>]` | 抓取单题全部回答（支持断点续传，中断重跑自动续） |
 | `batch <file.txt> [--out-dir <dir>]` | 每行一个问题链接/ID，批量顺序抓取 |
-| `search <关键词> [--search-source auto\|web\|official] [--grab]` | 搜索问题；默认只列候选，`--grab` 仅供人类终端使用（Agent 禁止） |
+| `search <关键词> [--search-source auto\|official] [--grab]` | 官方搜索问题；默认只列候选，`--grab` 仅供人类终端使用（Agent 禁止） |
 | `status [--out-dir <dir>]` | 查看产物目录下的抓取与验收状态 |
 
 通用选项：
@@ -97,9 +97,9 @@ node "<SKILL_ROOT>/scripts/make-handoff.mjs" out/123 --task digest|archive|inspe
 3. `~/.zhihu-cli/config.json`（zhihu-cli 登录产物）
 4. `login` 创建的独立浏览器配置（`~/.zhigrab/.browser-profile`，或 `ZAG_CONFIG_DIR` 下的 `.browser-profile`）
 
-交互式抓取和 `search --search-source web` 缺少登录时可打开登录页。后台默认不打开；`ZAG_AUTO_LOGIN=1` 显式开启，`0` 关闭。预检和官方搜索补充回答数不触发扫码。浏览器会话收到 401 时交互模式最多重新登录一次，403 不自动重试登录。
+交互式抓取缺少登录时可打开登录页。后台默认不打开；`ZAG_AUTO_LOGIN=1` 显式开启，`0` 关闭。预检和官方搜索补充回答数不触发扫码。浏览器会话收到 401 时交互模式最多重新登录一次，403 不自动重试登录。
 
-**搜索来源：** `auto` 先检查是否配置 Secret，没配置且有专用浏览器时使用 `web`。指定 `web` 只读本人已登录的搜索页，每个关键词最多 10 个可见问题，`answerCount` 为 `null`。无匹配候选和页面拒绝是不同结果；发生验证、拒绝或加载失败时停止。
+**搜索来源：** `auto` 与 `official` 均使用知乎开放平台 Access Secret。没有 Key 时返回配置错误，不回退到网页；`web` 不再接受。
 
 **Access Secret（仅 `official` 需要）：**
 

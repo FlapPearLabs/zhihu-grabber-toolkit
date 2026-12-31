@@ -110,20 +110,23 @@ function okHandler(body, status = 0) {
   return () => ({ status, stdout: body, stderr: '' });
 }
 
-test('web search has an independent session channel and cannot count official responses as web results', () => {
+test('official search refuses browser results even if their candidate shape matches', () => {
   const payload = JSON.parse(searchPayload([{ questionId: '201', title: '主题', url: 'https://www.zhihu.com/question/201' }]));
-  const runner = makeRecordingRunner({ 'zhihu-web-search': () => okHandler(JSON.stringify(payload))() });
-  const seam = createProviderSeam({ adapters: [createWebSearchAdapter({ runner, now: FIXED_NOW })] });
-  assert.equal(seam.retrieve(CAPABILITY_SEARCH, { query: 'q' }).ok, false);
+  const runner = makeRecordingRunner({ 'zhihu-search': () => okHandler(JSON.stringify(payload))() });
+  const seam = createProviderSeam({ adapters: [createOfficialSearchAdapter({ runner, now: FIXED_NOW })] });
   payload.source = 'web';
+  const rejected = seam.retrieve(CAPABILITY_SEARCH, { query: 'q' });
+  assert.equal(rejected.ok, false);
+  assert.deepEqual(rejected.items, []);
+  payload.source = 'official';
   const result = seam.retrieve(CAPABILITY_SEARCH, { query: 'q' });
-  assert.equal(result.provider_id, 'zhihu-web-search');
-  assert.equal(result.auth_class, AUTH_CLASS_SESSION);
+  assert.equal(result.provider_id, PROVIDER_ZHIHU_OFFICIAL_SEARCH);
+  assert.equal(result.auth_class, AUTH_CLASS_OFFICIAL_SECRET);
   assert.equal(result.completeness.status, 'unknown');
-  assert.equal(result.items[0].provenance.rankOrigin, 'web_search_result_order');
+  assert.equal(result.items[0].provenance.rankOrigin, 'official_search_result_order');
 });
 
-test('a rejected web page stops subsequent queries for the same research run', () => {
+test('legacy web adapter refuses even the first query without invoking the runner', () => {
   let calls = 0;
   const web = createWebSearchAdapter({ runner() {
     calls++;
@@ -131,7 +134,7 @@ test('a rejected web page stops subsequent queries for the same research run', (
   } });
   assert.equal(web.retrieve({ query: 'first' }).ok, false);
   assert.equal(web.retrieve({ query: 'second' }).failure.code, 'WEB_SEARCH_STOPPED');
-  assert.equal(calls, 1);
+  assert.equal(calls, 0);
 });
 
 // ---------------------------------------------------------------------------

@@ -12,7 +12,6 @@ const titles = new WeakMap();
 const privateRoots = new Set([fileURLToPath(new URL('../..', import.meta.url))]);
 const ROUTES = new Map([
   ['zhihu-official-search', 'zhihu-answer-grabber:search'],
-  ['zhihu-web-search', 'zhihu-answer-grabber:web-search'],
   ['zhihu-open-platform', 'zhihu-open-platform:global_search'],
 ]);
 
