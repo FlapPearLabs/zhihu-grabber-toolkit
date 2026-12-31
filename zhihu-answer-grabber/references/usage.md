@@ -50,7 +50,7 @@ node "<SKILL_ROOT>/scripts/zhigrab.mjs" grab 123 --json
 
 # 搜索：候选数组（已去重、过滤非知乎 URL、清除控制字符）
 node "<SKILL_ROOT>/scripts/zhigrab.mjs" search "浏览器词典" --json
-# → {"schemaVersion":1,"ok":true,"command":"search","source":"web","query":"...","candidates":[
+# → {"schemaVersion":1,"ok":true,"command":"search","source":"official","query":"...","candidates":[
 #      {"questionId":"123","title":"...","answerCount":null,"contentType":"question","url":"https://www.zhihu.com/question/123"}]}
 
 # 批量：succeeded[] / failed[]，任一失败退出码非 0
@@ -66,7 +66,7 @@ node "<SKILL_ROOT>/scripts/zhigrab.mjs" status --json
 #    "error":{"type":"configuration_error","message":"..."}}
 ```
 
-常见错误类型：`configuration_error` / `invalid_input` / `network_error` / `http_error` / `web_search_failed` / `login_required` / `question_metadata_identity_conflict` / `unknown_error`（`ConfigError.errorType` 优先复用）。
+常见错误类型：`configuration_error` / `invalid_input` / `network_error` / `http_error` / `login_required` / `question_metadata_identity_conflict` / `unknown_error`（`ConfigError.errorType` 优先复用）。
 
 **规则：**
 
@@ -101,7 +101,7 @@ node "<SKILL_ROOT>/scripts/make-handoff.mjs" out/123 --task digest|archive|inspe
 
 **搜索来源：** `auto` 与 `official` 均使用知乎开放平台 Access Secret。没有 Key 时返回配置错误，不回退到网页；`web` 不再接受。
 
-**Access Secret（仅 `official` 需要）：**
+**Access Secret（所有在线搜索必需）：**
 
 - 环境变量 `ZHIHU_SECRET` 或凭据目录下 `zhihu_secret.txt`（开发者平台个人中心获取）
 

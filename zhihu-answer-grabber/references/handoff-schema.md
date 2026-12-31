@@ -1,6 +1,6 @@
 # 与 corpus-anthology 的衔接契约（handoff）
 
-本 Skill 只负责**抓取并验证**知乎回答原始产物。当产物规模超出直接上下文读取能力时，通过结构化 JSON handoff 交给 `corpus-anthology` 处理（统计 / digest / archive）。
+本 Skill 只负责**抓取并验证**知乎回答原始产物。需要后续处理时，通过结构化 JSON handoff 交给 `corpus-anthology`（统计 / digest / archive）。
 
 共享 schema：仓库级 `references/zhihu-corpus-handoff.schema.json`（两个 Skill 引用同一文件，不得各自维护不一致副本）。
 
@@ -40,12 +40,7 @@
 
 ## 3. 何时触发 handoff
 
-抓取完成后先运行 `corpus-anthology/scripts/stats.mjs` 统计规模：
-
-- 可安全直接读取（估算不超过上下文预算约 20%，或用保守回退阈值 ≤ 40KB）→ 直接读取。
-- 超过阈值 → 生成上述 JSON，交给 `corpus-anthology`。
-
-不得为生成 Top 3–5 总结而直接读取数十 MB 的 `answers.md`。
+只交付抓取文件时不必生成 handoff。需要分析时，即使只有一条回答也要走已验证的 handoff 和无工具隔离分析。主 Agent 不直接读取回答正文或原文摘录。
 
 ## 4. 生成约束（producer 侧）
 

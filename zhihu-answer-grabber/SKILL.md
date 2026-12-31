@@ -47,7 +47,7 @@ metadata:
 ```
 解析输入 → preflight --json → search --json（如需要）→ 确定 exact questionId
 → grab --json → verify-output → make-handoff（如需要）→ stats
-→ 决定直接读取或路由 corpus-anthology → 交付结果
+→ 如需分析则交给 corpus-anthology 隔离处理 → 交付结果
 ```
 
 **机器契约总则（Agent 必须遵守）：**
@@ -175,18 +175,16 @@ node "<CORPUS_ROOT>/scripts/stats.mjs" out/<问题ID>/answers.md
 
 `<CORPUS_ROOT>` = corpus-anthology Skill 所在目录（Agent 加载该 Skill 时已知其位置），同样用绝对路径调用，不依赖 cwd。
 
-评估文件大小，决定第 8 步的读取策略。
+规模只用于估算成本和分块，不授予主 Agent 读取权限。
 
-### 8. 决定直接读取或路由 corpus-anthology
+### 8. 按需交给隔离分析
 
-- **可安全直接读取**：文件不大，能在不明显占用当前上下文的情况下读取（估算正文不超过当前上下文预算约 20%）。
-- **无法获得上下文预算时**：使用保守阈值（如总字符 ≤ 40KB / ≈400 行）作为回退，并明确说明这只是启发式规则。
-- **超过阈值**：必须调用 `corpus-anthology`（handoff 见 `references/handoff-schema.md`），**不得**为生成 Top 3–5 总结而直接读取数十 MB 的 `answers.md`。
+只需抓取就交付产物。需要摘要时，无论文件大小，都将已验证的 handoff 交给 `corpus-anthology`（见 `references/handoff-schema.md`）。隔离分析不可用时停止分析，不由主 Agent 代读。
 
 ### 9. 交付结果
 
 - 用 `present_files` 呈现 `answers.md` 和 `answers.json`。
-- 输出结构化总结：问题标题、已验证回答总数（来自 `verify-output` 的 `answers` 字段）、验证结果（`valid`）、规模、按赞数排序的 Top 3–5 高赞样本要点（来自轻量读取或 corpus-anthology 的 popular-sample 产物）。
+- 报告问题 ID、已验证回答总数、验证结果和规模。需要摘要时只交付隔离分析结果；高赞原文样本只作为文件交付给用户。
 - 若抓取数与问题页显示总数不一致，按 `references/verification.md` 的数量不一致处理规则输出（不得使用"其余一定是被折叠"类无证据解释）。
 
 ## 参考
@@ -200,4 +198,4 @@ node "<CORPUS_ROOT>/scripts/stats.mjs" out/<问题ID>/answers.md
 
 - 只做读取操作（抓取/搜索/查进度），不做点赞、评论、关注等写操作。
 - 不绕过验证码/人机验证；默认 1.5–4s 限速，不改造为高频抓取。
-- 本 Skill 不负责大型语料摘要（由 corpus-anthology 承担），只交付经过验证的原始产物。
+- 本 Skill 只交付经过验证的原始产物，摘要由 `corpus-anthology` 承担。

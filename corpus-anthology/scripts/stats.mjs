@@ -106,4 +106,4 @@ for (const { f, s } of results) {
 console.log('-'.repeat(96));
 console.log(`合计: ${files.length} 个文件, ${totalChars} 字符, ${totalBytes} 字节, ${totalLines} 行, 约 ${tokenRange(totalChars)} token`);
 console.log('\n分块参考: 单块 ≤ 24KB 字符（启发式）或 ≤ 40 条回答。');
-console.log('上下文保护规则: 总规模 > 40KB 时禁止一次性读取全部内容; 必须用 digest 管线或 archive 脚本处理。');
+console.log('隔离规则: 文件大小只影响分块；主 Agent 不读取知乎原文，摘要走无工具隔离管线。');
